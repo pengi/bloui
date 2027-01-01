@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Tile colors.
 
-use crate::engine::{AnalysisTree, Change, ColorLabels, NodeId};
+use crate::Result;
+use crate::engine::{AnalysisTree, Change, ColorLabels, NodeId, RunResult, StageStatus};
 use crate::model::Metric;
+use crate::pipeline::{Pipeline, PipelineCtx, Stage};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -220,6 +222,38 @@ impl PartialEq for ColorBy {
 }
 
 impl ColorBy {
+    /// The colors that `pipeline`'s coloring block gives `tree`, which was
+    /// built from `result`, a run of that pipeline. The first level if no
+    /// block colors, or if the one that does was disabled, skipped or
+    /// failed.
+    pub fn of_pipeline(
+        ctx: &mut PipelineCtx,
+        pipeline: &Pipeline,
+        result: &RunResult,
+        tree: &AnalysisTree,
+    ) -> Result<ColorBy> {
+        let ran = |i: usize| {
+            result
+                .reports
+                .get(i)
+                .is_some_and(|r| r.status == StageStatus::Ok)
+        };
+        let coloring = pipeline
+            .color()
+            .filter(|&i| ran(i))
+            .and_then(|i| Some((i, pipeline.stages()[i].block()?)));
+        let Some((index, block)) = coloring else {
+            return Ok(ColorBy::default());
+        };
+        if !block.split {
+            let labels = ColorLabels::compute(ctx, &result.state, tree, &block.by)?;
+            return Ok(ColorBy::Labels(Arc::new(labels)));
+        }
+        let made_level = |(i, s): &(usize, &Stage)| ran(*i) && s.block().is_some_and(|b| b.split);
+        let above = pipeline.stages()[..index].iter().enumerate();
+        Ok(ColorBy::Level(above.filter(made_level).count() as u32))
+    }
+
     /// The label that gives `node` its color.
     pub fn label_of(&self, tree: &AnalysisTree, node: NodeId, metric: Metric) -> Option<Arc<str>> {
         match self {

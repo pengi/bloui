@@ -3,15 +3,16 @@
 //! status bar.
 
 use crate::SharedView;
+use crate::choices;
+use crate::editor::{self, Dialog, Draft, Entered, Subject, Target};
 use crate::legend::Legend;
-use crate::pipeline::PipelinePane;
+use crate::pipeline::{self, PipelinePane};
 use crate::tree_view::{SortColumn, TreeView};
 use crate::treemap::{Change, Treemap};
 use crate::worker::{Output, Worker};
-use bloui::engine::{AnalysisTree, ColorLabels, SortKey, StageReport, StageStatus};
-use bloui::model::Metric;
-use bloui::param::{DimRef, ParamValue, ParamValues};
-use bloui::pipeline::{History, StageConfig};
+use bloui::engine::{AnalysisTree, SortKey, StageReport, StageStatus};
+use bloui::model::{Metric, Role};
+use bloui::pipeline::{History, OpenFile, Pipeline, Stage};
 use bloui::project::{Project, ViewSettings, preset};
 use bloui::registry::Registry;
 use bloui::render::ColorBy;
@@ -37,15 +38,6 @@ struct Doc {
     reports: Vec<StageReport>,
 }
 
-/// What "Color by" offers: a tree level by name, or a dimension by id.
-#[derive(Clone, Debug, PartialEq)]
-enum ColorChoice {
-    Level(String),
-    Dim(&'static str),
-    /// The change from the base build.
-    Change,
-}
-
 pub struct Window {
     pub window: gtk::ApplicationWindow,
     stack: gtk::Stack,
@@ -54,15 +46,11 @@ pub struct Window {
     treemap: Treemap,
     status: gtk::Label,
     notes: gtk::Label,
-    metric: gtk::DropDown,
-    color_by: gtk::DropDown,
-    /// The choices in `color_by`, in order.
-    color_items: RefCell<Vec<ColorChoice>>,
-    color_choice: RefCell<ColorChoice>,
-    /// Labels of the chosen dimension, from the last run.
-    colors: RefCell<Option<Result<Arc<ColorLabels>, String>>>,
-    /// Set while `color_by` is refilled.
-    updating_colors: Cell<bool>,
+    /// Shown with a base build: color by the change from it, not by the
+    /// pipeline's coloring block.
+    color_by_change: gtk::ToggleButton,
+    /// The coloring block's colors for `result`.
+    colors: RefCell<Result<ColorBy, String>>,
     legend: Rc<Legend>,
     zoom_out: gtk::Button,
     /// With a base build: show only what changed.
@@ -80,12 +68,14 @@ pub struct Window {
     /// A reload waiting for file changes to pause.
     pending_reload: RefCell<Option<glib::SourceId>>,
     view: SharedView,
+    /// The open dialog of a stage.
+    dialog: RefCell<Option<Rc<Dialog>>>,
+    /// A preview waiting for changes to pause.
+    pending_preview: RefCell<Option<glib::SourceId>>,
     doc: RefCell<Doc>,
     worker: Worker,
     /// Counts runs, so results of older runs are dropped.
     generation: Cell<u64>,
-    /// A run waiting for edits to pause.
-    pending: RefCell<Option<glib::SourceId>>,
     registry: Arc<Registry>,
 }
 
@@ -98,15 +88,10 @@ impl Window {
             .default_height(760)
             .build();
 
-        let metric = gtk::DropDown::from_strings(&["File", "Memory", "Load"]);
-        metric.set_selected(1);
-        metric.set_tooltip_text(Some(
-            "File: bytes in the file. Memory: bytes at runtime. Load: bytes in flash.",
-        ));
-        let color_by = gtk::DropDown::from_strings(&[]);
-        color_by.set_tooltip_text(Some(
-            "Color treemap tiles by a tree level, or by any dimension",
-        ));
+        let color_by_change = gtk::ToggleButton::with_label("Color by change");
+        color_by_change
+            .set_tooltip_text(Some("Color the treemap by the change from the base build"));
+        color_by_change.set_visible(false);
         let zoom_out = gtk::Button::from_icon_name("go-up-symbolic");
         zoom_out.set_tooltip_text(Some("Zoom out (Backspace)"));
         zoom_out.set_sensitive(false);
@@ -137,10 +122,9 @@ impl Window {
             .tooltip_text("Apply a preset to the open inputs, or save one")
             .build();
         header.pack_start(&presets);
-        header.pack_end(&labeled("Color by", &color_by));
-        header.pack_end(&labeled("Metric", &metric));
         header.pack_end(&zoom_out);
         header.pack_end(&changes_only);
+        header.pack_end(&color_by_change);
         window.set_titlebar(Some(&header));
 
         let registry = Arc::new(Registry::builtin());
@@ -148,7 +132,6 @@ impl Window {
         let pipeline = PipelinePane::new(registry.clone());
         let tree = TreeView::new();
         let treemap = Treemap::new(view.clone());
-        // The pipeline pane runs the full height, so its form has room.
         let legend = Legend::new();
         let lists = gtk::Paned::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -169,6 +152,7 @@ impl Window {
             .start_child(&pipeline.widget)
             .end_child(&views)
             .position(320)
+            .resize_start_child(false)
             .shrink_start_child(false)
             .build();
 
@@ -213,12 +197,8 @@ impl Window {
             treemap,
             status,
             notes,
-            metric,
-            color_by,
-            color_items: RefCell::new(Vec::new()),
-            color_choice: RefCell::new(ColorChoice::Level(String::new())),
-            colors: RefCell::new(None),
-            updating_colors: Cell::new(false),
+            color_by_change,
+            colors: RefCell::new(Ok(ColorBy::default())),
             legend,
             zoom_out,
             changes_only,
@@ -230,10 +210,11 @@ impl Window {
             monitors: RefCell::new(Vec::new()),
             pending_reload: RefCell::new(None),
             view,
+            dialog: RefCell::new(None),
+            pending_preview: RefCell::new(None),
             doc: RefCell::new(Doc::default()),
             worker: Worker::new(registry.clone()),
             generation: Cell::new(0),
-            pending: RefCell::new(None),
             registry,
         });
         this.setup_actions(app);
@@ -297,15 +278,11 @@ impl Window {
 
     fn connect_signals(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        self.pipeline.connect_edit(move |pipeline, tag| {
-            let Some(this) = weak.upgrade() else { return };
-            let changed = this.doc.borrow_mut().history.edit(pipeline, tag.as_deref());
-            if changed {
-                this.update_undo();
-                this.schedule_run();
+        self.pipeline.connect_event(move |event| {
+            if let Some(this) = weak.upgrade() {
+                this.pipeline_event(event);
             }
         });
-
         let weak = Rc::downgrade(self);
         self.tree.connect_sort(move |sort| {
             if let Some(this) = weak.upgrade() {
@@ -393,40 +370,8 @@ impl Window {
         });
 
         let weak = Rc::downgrade(self);
-        self.metric.connect_selected_notify(move |_| {
+        self.color_by_change.connect_toggled(move |_| {
             if let Some(this) = weak.upgrade() {
-                this.metric_changed();
-                // Stages like group-small may follow the metric.
-                if this.doc.borrow().reports.iter().any(|r| r.uses_metric) {
-                    this.schedule_run();
-                }
-            }
-        });
-
-        let weak = Rc::downgrade(self);
-        self.color_by.connect_selected_notify(move |d| {
-            let Some(this) = weak.upgrade() else { return };
-            if this.updating_colors.get() {
-                return;
-            }
-            let Some(choice) = this
-                .color_items
-                .borrow()
-                .get(d.selected() as usize)
-                .cloned()
-            else {
-                return;
-            };
-            if *this.color_choice.borrow() == choice {
-                return;
-            }
-            let needs_run = matches!(choice, ColorChoice::Dim(_));
-            this.color_choice.replace(choice);
-            if needs_run {
-                // Labels for the dimension come from the worker; the
-                // pipeline itself is cached.
-                this.run(false);
-            } else {
                 this.apply_color();
             }
         });
@@ -434,7 +379,8 @@ impl Window {
         let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
         let weak = Rc::downgrade(self);
         drop.connect_drop(move |_, value, _, _| {
-            let Some(this) = weak.upgrade() else {
+            // A modal dialog doesn't keep drops from the main window.
+            let Some(this) = weak.upgrade().filter(|w| w.dialog.borrow().is_none()) else {
                 return false;
             };
             let Ok(list) = value.get::<gdk::FileList>() else {
@@ -452,13 +398,6 @@ impl Window {
 
     fn with_view<R>(&self, f: impl FnOnce(&mut ViewState) -> R) -> Option<R> {
         self.view.borrow_mut().as_mut().map(f)
-    }
-
-    fn selected_metric(&self) -> Metric {
-        Metric::ALL
-            .get(self.metric.selected() as usize)
-            .copied()
-            .unwrap_or_default()
     }
 
     /// Open an input (with the default pipeline) or a project file.
@@ -484,7 +423,7 @@ impl Window {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
         self.window
             .set_title(Some(&format!("Bloui — {}", name.unwrap_or_default())));
-        self.pipeline.set_pipeline(&pipeline);
+        self.pipeline.set_pipeline(&pipeline, None);
         *self.doc.borrow_mut() = Doc {
             history: History::new(pipeline),
             base_dir: dir,
@@ -499,34 +438,15 @@ impl Window {
         self.run(false);
     }
 
-    /// Take a project's or preset's metric and color choice.
+    /// Take a project's or preset's coloring by change.
     fn apply_view_settings(&self, view: &ViewSettings) {
-        if let Some(m) = view.metric
-            && let Some(i) = Metric::ALL.iter().position(|&x| x == m)
-        {
-            self.metric.set_selected(i as u32);
-        }
-        if let Some(c) = &view.color_by {
-            let choice = match self.registry.dimension(c) {
-                Some(d) => ColorChoice::Dim(d.id()),
-                None if c == "change" => ColorChoice::Change,
-                None => ColorChoice::Level(c.clone()),
-            };
-            self.color_choice.replace(choice);
-        }
+        self.color_by_change.set_active(view.color_by_change);
     }
 
-    /// The current metric and color choice, for saving.
+    /// The view settings, for saving.
     fn view_settings(&self) -> ViewSettings {
-        let color_by = match &*self.color_choice.borrow() {
-            ColorChoice::Level(name) if name.is_empty() => None,
-            ColorChoice::Level(name) => Some(name.clone()),
-            ColorChoice::Dim(id) => Some((*id).to_owned()),
-            ColorChoice::Change => Some("change".to_owned()),
-        };
         ViewSettings {
-            metric: Some(self.selected_metric()),
-            color_by,
+            color_by_change: self.color_by_change.is_active(),
         }
     }
 
@@ -541,18 +461,163 @@ impl Window {
 
     /// Replace the stages after the inputs with a preset's.
     fn apply_preset(self: &Rc<Self>, p: &preset::Preset) {
-        let pipeline = {
-            let mut doc = self.doc.borrow_mut();
-            let new = preset::apply(doc.history.current(), &p.project.pipeline, &self.registry);
-            if !doc.history.edit(new, None) {
+        let new = preset::apply(self.doc.borrow().history.current(), &p.project.pipeline);
+        self.edit(new, None);
+        self.apply_view_settings(&p.project.view);
+    }
+
+    /// Make `pipeline` the current one, as one undo step.
+    fn edit(self: &Rc<Self>, pipeline: Pipeline, select: Option<usize>) {
+        self.pipeline.set_pipeline(&pipeline, select);
+        if self.doc.borrow_mut().history.edit(pipeline, None) {
+            self.update_undo();
+            self.run(false);
+        }
+    }
+
+    fn pipeline_event(self: &Rc<Self>, event: pipeline::Event) {
+        match event {
+            pipeline::Event::Edit(new, moved) => {
+                let len = new.stages().len();
+                let selected = self.pipeline.selected();
+                self.edit(new, selected.and_then(|i| moved.selection(i, len)));
+            }
+            pipeline::Event::Open(index) => {
+                let stage = self.doc.borrow().history.current().stages()[index].clone();
+                self.pipeline.select(index);
+                self.open_stage_dialog(match stage {
+                    Stage::Open(open) => Subject::EditFile(index, open),
+                    Stage::Block(block) => Subject::EditBlock(index, block),
+                });
+            }
+            pipeline::Event::Add(index, dim) => {
+                if let Some(before) = index.checked_sub(1) {
+                    self.pipeline.select(before);
+                }
+                self.open_stage_dialog(Subject::AddBlock(index, choices::new_block(dim)));
+            }
+            pipeline::Event::AddMenu(index) => {
+                let (pipeline, base_dir) = self.pipeline_and_dir();
+                let (worker, weak) = (self.worker.clone(), Rc::downgrade(self));
+                glib::spawn_future_local(async move {
+                    let usable = worker.usable(pipeline, base_dir, index).await;
+                    if let Some(this) = weak.upgrade() {
+                        this.pipeline.set_usable(&usable);
+                    }
+                });
+            }
+        }
+    }
+
+    fn open_stage_dialog(self: &Rc<Self>, subject: Subject) {
+        let weak = Rc::downgrade(self);
+        let on_event = move |event| {
+            let Some(this) = weak.upgrade() else { return };
+            match event {
+                editor::Event::Apply => this.apply_dialog(),
+                editor::Event::Preview => this.schedule_preview(),
+                editor::Event::Closed => this.dialog_closed(),
+            }
+        };
+        let dialog = Dialog::open(&self.window, &self.registry, subject, on_event);
+        self.dialog.replace(Some(dialog));
+        self.run_preview();
+    }
+
+    fn dialog_closed(&self) {
+        self.dialog.take();
+        if let Some(id) = self.pending_preview.take() {
+            id.remove();
+        }
+        self.worker.cancel_previews();
+        self.pipeline.focus_selected();
+    }
+
+    fn apply_dialog(self: &Rc<Self>) {
+        let Some(dialog) = self.dialog.borrow().clone() else {
+            return;
+        };
+        match dialog.entered() {
+            None => {}
+            Some(Entered::File(index, stage)) => {
+                let mut p = self.doc.borrow().history.current().clone();
+                p.replace(index, stage);
+                self.edit(p, Some(index));
+                dialog.close();
+            }
+            Some(Entered::Block(target, draft)) => self.apply_block(dialog, target, draft),
+        }
+    }
+
+    fn apply_block(self: &Rc<Self>, dialog: Rc<Dialog>, target: Target, draft: Draft) {
+        let (mut pipeline, base_dir) = self.pipeline_and_dir();
+        let (worker, weak) = (self.worker.clone(), Rc::downgrade(self));
+        glib::spawn_future_local(async move {
+            let index = target.index();
+            let filter = worker
+                .regroup(pipeline.clone(), base_dir, index, draft.clone())
+                .await;
+            let Some(this) = weak.upgrade() else { return };
+            // Closed or applied already.
+            let current = this.dialog.borrow().clone();
+            if !current.is_some_and(|d| Rc::ptr_eq(&d, &dialog)) {
                 return;
             }
-            doc.history.current().clone()
+            match filter {
+                Ok(filter) => {
+                    target.put(&mut pipeline, draft.finish(filter));
+                    this.edit(pipeline, Some(index));
+                    dialog.close();
+                }
+                Err(why) => dialog.set_blocked(why),
+            }
+        });
+    }
+
+    /// Ask for a preview soon, once changes pause.
+    fn schedule_preview(self: &Rc<Self>) {
+        // A preview on its way may be of another draft.
+        self.worker.cancel_previews();
+        if let Some(id) = self.pending_preview.take() {
+            id.remove();
+        }
+        let weak = Rc::downgrade(self);
+        let id = glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || {
+            if let Some(this) = weak.upgrade() {
+                this.pending_preview.take();
+                this.run_preview();
+            }
+        });
+        self.pending_preview.replace(Some(id));
+    }
+
+    /// Update the list of a block's dialog.
+    fn run_preview(self: &Rc<Self>) {
+        let Some(dialog) = self.dialog.borrow().clone() else {
+            return;
         };
-        self.apply_view_settings(&p.project.view);
-        self.pipeline.set_pipeline(&pipeline);
-        self.update_undo();
-        self.schedule_run();
+        let Some(Entered::Block(target, draft)) = dialog.entered() else {
+            return;
+        };
+        let (pipeline, base_dir) = self.pipeline_and_dir();
+        let worker = self.worker.clone();
+        glib::spawn_future_local(async move {
+            let out = worker
+                .preview(pipeline, base_dir, target.index(), draft)
+                .await;
+            if let Some(out) = out {
+                match out.filter {
+                    Ok(filter) => dialog.set_preview(filter, out.preview),
+                    Err(why) => dialog.set_blocked(why),
+                }
+                dialog.set_usable(&out.usable);
+            }
+        });
+    }
+
+    fn pipeline_and_dir(&self) -> (Pipeline, PathBuf) {
+        let doc = self.doc.borrow();
+        (doc.history.current().clone(), doc.base_dir.clone())
     }
 
     /// The presets menu, made each time it opens (user presets change).
@@ -668,7 +733,7 @@ impl Window {
             let mut project = this.project();
             let text = desc.text();
             project.description = (!text.is_empty()).then(|| text.to_string());
-            match preset::save(&dir, &name, &project, &this.registry) {
+            match preset::save(&dir, &name, &project) {
                 Ok(_) => d.close(),
                 Err(e) => this.error("Could not save the preset", &e.to_string()),
             }
@@ -689,9 +754,10 @@ impl Window {
             }
             doc.history.current().clone()
         };
-        self.pipeline.set_pipeline(&pipeline);
+        self.pipeline
+            .set_pipeline(&pipeline, self.pipeline.selected());
         self.update_undo();
-        self.schedule_run();
+        self.run(false);
     }
 
     fn update_undo(&self) {
@@ -781,38 +847,15 @@ impl Window {
         self.pending_reload.replace(Some(id));
     }
 
-    /// Run soon, once edits pause (typing in a field gives many edits).
-    fn schedule_run(self: &Rc<Self>) {
-        if let Some(id) = self.pending.take() {
-            id.remove();
-        }
-        let weak = Rc::downgrade(self);
-        let id = glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
-            if let Some(this) = weak.upgrade() {
-                this.pending.take();
-                this.run(false);
-            }
-        });
-        self.pending.replace(Some(id));
-    }
-
     fn run(self: &Rc<Self>, reload: bool) {
-        let (pipeline, base_dir) = {
-            let doc = self.doc.borrow();
-            (doc.history.current().clone(), doc.base_dir.clone())
-        };
+        let (pipeline, base_dir) = self.pipeline_and_dir();
         let generation = self.generation.get() + 1;
         self.generation.set(generation);
         self.status.set_text("Running…");
-        let metric = self.selected_metric();
-        let color = match &*self.color_choice.borrow() {
-            ColorChoice::Dim(id) => Some(DimRef::new(id)),
-            ColorChoice::Level(_) | ColorChoice::Change => None,
-        };
         let worker = self.worker.clone();
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let out = worker.run(pipeline, base_dir, metric, reload, color).await;
+            let out = worker.run(pipeline, base_dir, reload).await;
             if let Some(this) = weak.upgrade()
                 && this.generation.get() == generation
             {
@@ -825,39 +868,36 @@ impl Window {
         self.doc.borrow_mut().reports = out.reports;
         self.files.replace(out.files);
         self.update_monitors();
-        self.colors.replace(out.colors);
+        *self.colors.borrow_mut() = out.color;
         self.changes_only.set_visible(out.tree.has_base);
+        self.color_by_change.set_visible(out.tree.has_base);
         self.result.replace(Some(out.tree));
         self.display();
-        self.update_color_items();
         self.apply_color();
         self.update_notes();
         self.update_pipeline_pane();
         self.stack.set_visible_child_name("content");
+        if self.dialog.borrow().is_some() {
+            // The bytes that reach the edited block may be others now.
+            self.schedule_preview();
+        }
     }
 
     /// Show a tree in the treemap and, or as `list`, in the tree list
     /// (same node ids).
     fn set_tree(&self, tree: Arc<AnalysisTree>, list: Arc<AnalysisTree>) {
-        let metric = self.selected_metric();
-        {
+        let selected = {
             let mut view = self.view.borrow_mut();
             match view.as_mut() {
-                Some(v) => v.set_tree(tree.clone()),
-                None => *view = Some(ViewState::new(tree.clone())),
+                Some(v) => v.set_tree(tree),
+                None => *view = Some(ViewState::new(tree)),
             }
-            view.as_mut().unwrap().metric = metric;
-        }
-        self.tree.set_tree(&list, metric);
-        self.tree.select(self.with_view(|v| v.selected()).flatten());
+            view.as_ref().and_then(|v| v.selected())
+        };
+        self.tree.set_tree(&list);
+        self.tree.select(selected);
         self.treemap.queue_draw();
         self.update_status();
-    }
-
-    fn metric_changed(&self) {
-        self.display();
-        self.update_pipeline_pane();
-        self.update_legend();
     }
 
     /// Show the last result, sorted as chosen. With a base build and "Only
@@ -867,13 +907,12 @@ impl Window {
         let Some(result) = self.result.borrow().clone() else {
             return;
         };
-        let metric = self.selected_metric();
         let mut tree = (*result).clone();
         let (column, reversed) = self.sort.get().unwrap_or((SortColumn::Size, false));
         tree.sort_by(match column {
             SortColumn::Name => SortKey::Name,
-            SortColumn::Size => SortKey::Size(metric),
-            SortColumn::Delta => SortKey::Delta(metric),
+            SortColumn::Size => SortKey::Size(Metric::Size),
+            SortColumn::Delta => SortKey::Delta(Metric::Size),
         });
         if reversed {
             tree.reverse();
@@ -885,82 +924,18 @@ impl Window {
     }
 
     fn update_pipeline_pane(&self) {
-        let levels = self
-            .with_view(|v| v.tree().levels.iter().map(|l| l.name.clone()).collect())
-            .unwrap_or_default();
         let doc = self.doc.borrow();
-        self.pipeline
-            .set_reports(&doc.reports, self.selected_metric(), levels);
+        self.pipeline.set_reports(&doc.reports);
     }
 
-    /// Fill "Color by" with the tree's levels and the dimensions, keeping
-    /// the choice.
-    fn update_color_items(&self) {
-        let Some(tree) = self.with_view(|v| v.tree().clone()) else {
-            return;
-        };
-        let mut items: Vec<ColorChoice> = tree
-            .levels
-            .iter()
-            .map(|l| ColorChoice::Level(l.name.clone()))
-            .collect();
-        if tree.has_base {
-            items.push(ColorChoice::Change);
-        }
-        items.extend(
-            self.registry
-                .dimensions
-                .iter()
-                .map(|d| ColorChoice::Dim(d.id())),
-        );
-        if *self.color_items.borrow() == items {
-            return;
-        }
-        let labels: Vec<String> = items
-            .iter()
-            .map(|c| match c {
-                ColorChoice::Level(name) => name.clone(),
-                ColorChoice::Dim(id) => {
-                    let name = self.registry.dimension(id).map_or(*id, |d| d.name());
-                    format!("dimension: {name}")
-                }
-                ColorChoice::Change => "change from the base".to_owned(),
-            })
-            .collect();
-        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
-        let mut choice = self.color_choice.borrow().clone();
-        let pos = items.iter().position(|c| *c == choice).unwrap_or_else(|| {
-            choice = items
-                .first()
-                .cloned()
-                .unwrap_or(ColorChoice::Level(String::new()));
-            0
-        });
-        self.updating_colors.set(true);
-        self.color_by
-            .set_model(Some(&gtk::StringList::new(&labels)));
-        self.color_by.set_selected(pos as u32);
-        self.updating_colors.set(false);
-        self.color_items.replace(items);
-        self.color_choice.replace(choice);
-    }
-
-    /// Color the treemap by the current choice, and refresh the legend.
+    /// Color the treemap by the change from the base or the pipeline's
+    /// coloring block, and refresh the legend.
     fn apply_color(&self) {
-        let Some(tree) = self.with_view(|v| v.tree().clone()) else {
-            return;
-        };
-        let color = match &*self.color_choice.borrow() {
-            ColorChoice::Level(name) => {
-                let i = tree.levels.iter().position(|l| l.name == *name);
-                ColorBy::Level(i.unwrap_or(0) as u32)
-            }
-            ColorChoice::Dim(_) => match &*self.colors.borrow() {
-                Some(Ok(labels)) => ColorBy::Labels(labels.clone()),
-                _ => ColorBy::Level(0),
-            },
-            ColorChoice::Change if tree.has_base => ColorBy::Change,
-            ColorChoice::Change => ColorBy::Level(0),
+        let has_base = self.with_view(|v| v.tree().has_base).unwrap_or(false);
+        let color = match &*self.colors.borrow() {
+            _ if has_base && self.color_by_change.is_active() => ColorBy::Change,
+            Ok(color) => color.clone(),
+            Err(_) => ColorBy::default(),
         };
         self.treemap.set_color(color);
         self.update_legend();
@@ -980,7 +955,7 @@ impl Window {
                 .levels
                 .get(*l as usize)
                 .map_or(String::new(), |l| l.name.clone()),
-            ColorBy::Labels(labels) => labels.name.to_owned(),
+            ColorBy::Labels(labels) => labels.name.clone(),
             ColorBy::Change => "change from the base".to_owned(),
         };
         self.legend
@@ -1011,18 +986,18 @@ impl Window {
         for (i, (report, stage)) in doc
             .reports
             .iter()
-            .zip(&doc.history.current().stages)
+            .zip(doc.history.current().stages())
             .enumerate()
         {
-            let what = format!("Stage {} ({})", i + 1, stage.id);
+            let what = format!("{}. {}", i + 1, stage.summary(&self.registry));
             match &report.status {
                 StageStatus::Failed(e) => {
                     problems += 1;
-                    lines.push(format!("{what} failed: {e}"));
+                    lines.push(format!("{what}: failed: {e}"));
                 }
                 StageStatus::Unavailable(e) => {
                     problems += 1;
-                    lines.push(format!("{what} skipped: {e}"));
+                    lines.push(format!("{what}: skipped: {e}"));
                 }
                 _ => {}
             }
@@ -1031,9 +1006,9 @@ impl Window {
                 lines.push(format!("{what}: {w}"));
             }
         }
-        if let Some(Err(e)) = &*self.colors.borrow() {
+        if let Err(e) = &*self.colors.borrow() {
             problems += 1;
-            lines.push(format!("Color by: {e}"));
+            lines.push(format!("Colors: {e}"));
         }
         self.notes.set_visible(problems > 0);
         self.notes.set_text(&match problems {
@@ -1099,7 +1074,7 @@ impl Window {
     /// Dropped files: a project opens; inputs are added to the open
     /// pipeline, or the first one opens if there is none.
     fn drop_files(self: &Rc<Self>, paths: &[PathBuf]) {
-        let empty = self.doc.borrow().history.current().stages.is_empty();
+        let empty = self.doc.borrow().history.current().stages().is_empty();
         match paths {
             [first, rest @ ..] if empty || bloui::project::is_project(first) => {
                 self.open(first);
@@ -1114,13 +1089,13 @@ impl Window {
         }
     }
 
-    /// Add `open-file` stages after the last input; with `base`, as the
+    /// Add open-file stages after the last input; with `base`, as the
     /// build to compare with (and color by change).
     fn add_inputs(self: &Rc<Self>, paths: &[PathBuf], base: bool) {
         if paths.is_empty() {
             return;
         }
-        if self.doc.borrow().history.current().stages.is_empty() {
+        if self.doc.borrow().history.current().stages().is_empty() {
             if base {
                 self.error("Nothing to compare", "Open the current build first.");
             } else {
@@ -1128,37 +1103,24 @@ impl Window {
             }
             return;
         }
-        let pipeline = {
-            let mut doc = self.doc.borrow_mut();
-            let mut p = doc.history.current().clone();
-            let at = p
-                .stages
-                .iter()
-                .rposition(|s| s.id == "open-file")
-                .map_or(0, |i| i + 1);
-            for (k, path) in paths.iter().enumerate() {
-                let path = std::path::absolute(path).unwrap_or_else(|_| path.clone());
-                let mut params = ParamValues::new().with(
-                    "path",
-                    ParamValue::Text(path.to_string_lossy().into_owned()),
-                );
-                if base {
-                    params.set("role", ParamValue::Text("base".into()));
-                }
-                p.stages
-                    .insert(at + k, StageConfig::new("open-file", params));
+        let mut p = self.doc.borrow().history.current().clone();
+        let at = p
+            .stages()
+            .iter()
+            .rposition(|s| matches!(s, Stage::Open(_)))
+            .map_or(0, |i| i + 1);
+        for (k, path) in paths.iter().enumerate() {
+            let mut open =
+                OpenFile::new(std::path::absolute(path).unwrap_or_else(|_| path.clone()));
+            if base {
+                open.role = Role::Base;
             }
-            if !doc.history.edit(p, None) {
-                return;
-            }
-            doc.history.current().clone()
-        };
-        if base {
-            self.color_choice.replace(ColorChoice::Change);
+            p.insert(at + k, open);
         }
-        self.pipeline.set_pipeline(&pipeline);
-        self.update_undo();
-        self.schedule_run();
+        self.edit(p, Some(at + paths.len() - 1));
+        if base {
+            self.color_by_change.set_active(true);
+        }
     }
 
     fn save(self: &Rc<Self>) {
@@ -1170,7 +1132,7 @@ impl Window {
     }
 
     fn save_dialog(self: &Rc<Self>) {
-        if self.doc.borrow().history.current().stages.is_empty() {
+        if self.doc.borrow().history.current().stages().is_empty() {
             return;
         }
         let name = {
@@ -1200,17 +1162,18 @@ impl Window {
         let mut project = self.project();
         let mut doc = self.doc.borrow_mut();
         let from = doc.base_dir.clone();
-        bloui::project::rebase_paths(&mut project.pipeline, &self.registry, &from, &dir);
+        bloui::project::rebase_paths(&mut project.pipeline, &from, &dir);
         let pipeline = project.pipeline.clone();
         match bloui::project::save(path, &project) {
             Ok(()) => {
                 // Paths in the undo steps must keep working too.
                 doc.history
-                    .map_all(|p| bloui::project::rebase_paths(p, &self.registry, &from, &dir));
+                    .map_all(|p| bloui::project::rebase_paths(p, &from, &dir));
                 doc.base_dir = dir;
                 doc.project = Some(path.to_owned());
                 drop(doc);
-                self.pipeline.set_pipeline(&pipeline);
+                self.pipeline
+                    .set_pipeline(&pipeline, self.pipeline.selected());
             }
             Err(e) => {
                 drop(doc);
@@ -1218,13 +1181,6 @@ impl Window {
             }
         }
     }
-}
-
-fn labeled(text: &str, widget: &impl IsA<gtk::Widget>) -> gtk::Box {
-    let b = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    b.append(&gtk::Label::new(Some(text)));
-    b.append(widget);
-    b
 }
 
 fn empty_page() -> gtk::Box {

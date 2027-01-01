@@ -324,7 +324,7 @@ impl TreemapLayout for SliceAndDice {
         for (i, &a) in areas.iter().enumerate() {
             let frac = a / total;
             let last = i + 1 == areas.len();
-            if depth % 2 == 0 {
+            if depth.is_multiple_of(2) {
                 let w = if last { rect.w - pos } else { rect.w * frac };
                 out.push(Rect::new(rect.x + pos, rect.y, w, rect.h));
                 pos += w;

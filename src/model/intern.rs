@@ -60,7 +60,7 @@ impl Label {
         &self.0
     }
 
-    /// The label as one string, parts joined by `/`. Filters match on this.
+    /// The label as one string, parts joined by `/`. Selections compare with this.
     pub fn text(&self, interner: &Interner) -> String {
         let mut out = String::new();
         for (i, sym) in self.0.iter().enumerate() {

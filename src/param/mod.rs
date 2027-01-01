@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! Declarative parameters for stages and dimensions.
+//! Declarative parameters for dimensions.
 //!
-//! Each stage and dimension describes its parameters with [`ParamSpec`]s.
-//! Frontends build forms (or command-line syntax) from them, and project
-//! files store the values as TOML.
+//! Each dimension describes its parameters with [`ParamSpec`]s. Frontends
+//! build forms (or command-line syntax) from them, and project files store
+//! the values as TOML.
 
 use crate::{Error, Result};
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,21 +23,13 @@ pub enum ParamKind {
         min: i64,
         max: i64,
     },
-    /// A byte count: `4096`, `0x1000`, `4K`, `1M`.
-    Size,
-    /// An address like [`ParamKind::Size`], or empty for "not set".
-    Address,
     Text,
     Regex,
-    Path,
     Choice(Vec<ChoiceItem>),
-    TextList,
     /// A dimension and its nested parameters.
     Dimension,
-    /// An existing tree level, by name or index.
-    Level,
-    /// Rows of values, e.g. memory regions. As text (on a command line),
-    /// a row is its columns joined by `separator`: `FLASH:0x08000000:64K`.
+    /// Rows of values, e.g. relabeling rules. As text (on a command line),
+    /// a row is its columns joined by `separator`: `PATTERN=>LABEL`.
     Table {
         columns: Vec<ParamSpec>,
         separator: &'static str,
@@ -125,28 +118,6 @@ impl ParamSpec {
         )
     }
 
-    pub fn path(key: &'static str, label: &'static str) -> Self {
-        Self::new(key, label, ParamKind::Path, ParamValue::Text(String::new()))
-    }
-
-    pub fn address(key: &'static str, label: &'static str) -> Self {
-        Self::new(
-            key,
-            label,
-            ParamKind::Address,
-            ParamValue::Text(String::new()),
-        )
-    }
-
-    pub fn list(key: &'static str, label: &'static str) -> Self {
-        Self::new(
-            key,
-            label,
-            ParamKind::TextList,
-            ParamValue::List(Vec::new()),
-        )
-    }
-
     /// A choice; the default is the first item.
     pub fn choice(
         key: &'static str,
@@ -186,14 +157,6 @@ impl ParamSpec {
         }
         self
     }
-
-    pub fn size(key: &'static str, label: &'static str, default: u64) -> Self {
-        Self::new(key, label, ParamKind::Size, ParamValue::Int(default as i64))
-    }
-
-    pub fn level(key: &'static str, label: &'static str) -> Self {
-        Self::new(key, label, ParamKind::Level, ParamValue::Int(-1))
-    }
 }
 
 /// A parameter value, as stored in project files.
@@ -213,7 +176,8 @@ pub enum ParamValue {
 #[serde(transparent)]
 pub struct ParamValues(pub BTreeMap<String, ParamValue>);
 
-/// A reference to a dimension with its parameters.
+/// A reference to a dimension with its parameters. In project files, its id
+/// or a table with `id` and the parameters.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DimRef {
     pub id: String,
@@ -228,6 +192,11 @@ impl DimRef {
         }
     }
 
+    pub fn with(mut self, key: &str, value: ParamValue) -> Self {
+        self.params.set(key, value);
+        self
+    }
+
     /// As the value of a [`ParamKind::Dimension`] parameter.
     pub fn to_value(&self) -> ParamValue {
         ParamValue::Map(
@@ -238,33 +207,54 @@ impl DimRef {
     }
 }
 
-impl LevelRef {
-    /// The level's index in `levels`, if there is such a level.
-    pub fn find(&self, levels: &[crate::model::LevelInfo]) -> Option<usize> {
-        match self {
-            LevelRef::Index(i) => (*i < levels.len()).then_some(*i),
-            LevelRef::Name(n) => levels.iter().position(|l| l.name == *n),
-            LevelRef::Last => levels.len().checked_sub(1),
+impl Serialize for DimRef {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if self.params.is_empty() {
+            return s.serialize_str(&self.id);
         }
-    }
-
-    /// For stage summaries: `level 2`, `section`, `last level`.
-    pub fn summary(&self) -> String {
-        match self {
-            LevelRef::Index(i) => format!("level {i}"),
-            LevelRef::Name(n) => n.clone(),
-            LevelRef::Last => "last level".into(),
+        let mut map = s.serialize_map(Some(self.params.0.len() + 1))?;
+        map.serialize_entry("id", &self.id)?;
+        for (k, v) in &self.params.0 {
+            map.serialize_entry(k, v)?;
         }
+        map.end()
     }
 }
 
-/// A reference to a tree level.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LevelRef {
-    Index(usize),
-    Name(String),
-    /// The last level.
-    Last,
+impl<'de> Deserialize<'de> for DimRef {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> de::Visitor<'de> for Visitor {
+            type Value = DimRef;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a dimension id or a table with `id`")
+            }
+            fn visit_str<E: de::Error>(self, id: &str) -> Result<DimRef, E> {
+                Ok(DimRef::new(id))
+            }
+            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<DimRef, A::Error> {
+                let mut id = None;
+                let mut params = ParamValues::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "id" {
+                        id = Some(map.next_value()?);
+                        continue;
+                    }
+                    // The error of an untagged enum names no expected type.
+                    let value = map.next_value().map_err(|_| {
+                        de::Error::custom(format!(
+                            "unsupported value of dimension parameter `{key}`"
+                        ))
+                    })?;
+                    params.set(&key, value);
+                }
+                let id = id.ok_or_else(|| de::Error::missing_field("id"))?;
+                Ok(DimRef { id, params })
+            }
+        }
+        d.deserialize_any(Visitor)
+    }
 }
 
 impl ParamValues {
@@ -327,25 +317,10 @@ impl ParamValues {
         }
     }
 
-    /// A set [`ParamKind::Address`] or [`ParamKind::Size`] value.
-    pub fn opt_u64(&self, key: &str) -> Option<u64> {
-        match self.0.get(key) {
-            Some(ParamValue::Int(v)) => Some(*v as u64),
-            _ => None,
-        }
-    }
-
     pub fn text(&self, key: &str) -> &str {
         match self.0.get(key) {
             Some(ParamValue::Text(v)) => v,
             _ => "",
-        }
-    }
-
-    pub fn list(&self, key: &str) -> &[String] {
-        match self.0.get(key) {
-            Some(ParamValue::List(v)) => v,
-            _ => &[],
         }
     }
 
@@ -369,14 +344,6 @@ impl ParamValues {
             _ => DimRef::new(""),
         }
     }
-
-    pub fn level(&self, key: &str) -> LevelRef {
-        match self.0.get(key) {
-            Some(ParamValue::Int(i)) if *i >= 0 => LevelRef::Index(*i as usize),
-            Some(ParamValue::Text(t)) if !t.is_empty() => LevelRef::Name(t.clone()),
-            _ => LevelRef::Last,
-        }
-    }
 }
 
 /// Check one value against its spec, as typed in a form or on a command
@@ -385,18 +352,15 @@ pub fn check_value(spec: &ParamSpec, v: &ParamValue) -> Result<ParamValue> {
     coerce(spec, v)
 }
 
-/// A value as text for an entry field: sizes in decimal, addresses in
-/// hex, lists one per line, "last" levels empty.
-pub fn value_text(spec: &ParamSpec, v: &ParamValue) -> String {
-    match (&spec.kind, v) {
-        (ParamKind::Address, ParamValue::Int(n)) => format!("{n:#x}"),
-        (ParamKind::Level, ParamValue::Int(n)) if *n < 0 => String::new(),
-        (_, ParamValue::Int(n)) => n.to_string(),
-        (_, ParamValue::Bool(b)) => b.to_string(),
-        (_, ParamValue::Text(t)) => t.clone(),
-        (_, ParamValue::List(l)) => l.join("\n"),
-        (_, ParamValue::Map(m)) => m.text("id").to_owned(),
-        (_, ParamValue::Table(rows)) => format!("{} rows", rows.len()),
+/// A value as text for an entry field, lists one per line.
+pub fn value_text(v: &ParamValue) -> String {
+    match v {
+        ParamValue::Int(n) => n.to_string(),
+        ParamValue::Bool(b) => b.to_string(),
+        ParamValue::Text(t) => t.clone(),
+        ParamValue::List(l) => l.join("\n"),
+        ParamValue::Map(m) => m.text("id").to_owned(),
+        ParamValue::Table(rows) => format!("{} rows", rows.len()),
     }
 }
 
@@ -424,13 +388,7 @@ fn coerce(spec: &ParamSpec, v: &ParamValue) -> Result<ParamValue> {
             }
             Ok(V::Int(n))
         }
-        (ParamKind::Size | ParamKind::Address, V::Int(n)) if *n >= 0 => Ok(v.clone()),
-        (ParamKind::Address, V::Text(t)) if t.trim().is_empty() => Ok(V::Text(String::new())),
-        (ParamKind::Size | ParamKind::Address, V::Text(t)) => match parse_size(t) {
-            Some(n) if n <= i64::MAX as u64 => Ok(V::Int(n as i64)),
-            _ => bad("a size like 4096, 0x1000 or 4K"),
-        },
-        (ParamKind::Text | ParamKind::Path, V::Text(_)) => Ok(v.clone()),
+        (ParamKind::Text, V::Text(_)) => Ok(v.clone()),
         (ParamKind::Regex, V::Text(t)) => {
             regex::Regex::new(t).map_err(|e| Error::param(spec.key, e.to_string()))?;
             Ok(v.clone())
@@ -443,8 +401,6 @@ fn coerce(spec: &ParamSpec, v: &ParamValue) -> Result<ParamValue> {
                 bad(&format!("one of: {}", names.join(", ")))
             }
         }
-        (ParamKind::TextList, V::List(_)) => Ok(v.clone()),
-        (ParamKind::TextList, V::Text(t)) => Ok(V::List(vec![t.clone()])),
         (ParamKind::Dimension, V::Text(id)) => {
             Ok(V::Map(ParamValues::new().with("id", V::Text(id.clone()))))
         }
@@ -452,14 +408,6 @@ fn coerce(spec: &ParamSpec, v: &ParamValue) -> Result<ParamValue> {
             Some(V::Text(_)) => Ok(v.clone()),
             _ => bad("a dimension id"),
         },
-        (ParamKind::Level, V::Int(_) | V::Text(_)) => {
-            if let V::Text(t) = v
-                && let Ok(i) = t.parse::<i64>()
-            {
-                return Ok(V::Int(i));
-            }
-            Ok(v.clone())
-        }
         (ParamKind::Table { .. }, V::List(l)) if l.is_empty() => Ok(V::Table(Vec::new())),
         // Rows as text, as typed on a command line.
         (ParamKind::Table { columns, separator }, V::Text(t)) => {
@@ -498,11 +446,8 @@ fn kind_name(kind: &ParamKind) -> &'static str {
     match kind {
         ParamKind::Bool => "true or false",
         ParamKind::Int { .. } => "an integer",
-        ParamKind::Size | ParamKind::Address => "a size or address",
-        ParamKind::Text | ParamKind::Path | ParamKind::Regex | ParamKind::Choice(_) => "text",
-        ParamKind::TextList => "a list of text",
+        ParamKind::Text | ParamKind::Regex | ParamKind::Choice(_) => "text",
         ParamKind::Dimension => "a dimension",
-        ParamKind::Level => "a level name or index",
         ParamKind::Table { .. } => "a table",
     }
 }
@@ -552,8 +497,7 @@ mod tests {
         vec![
             ParamSpec::bool("b", "B", false),
             ParamSpec::choice("c", "C", &[("one", "One"), ("two", "Two")]),
-            ParamSpec::address("a", "A"),
-            ParamSpec::list("l", "L"),
+            ParamSpec::int("n", "N", 0, 20, 7),
             ParamSpec::dimension("d", "D", "section"),
         ]
     }
@@ -562,14 +506,12 @@ mod tests {
     fn resolve_defaults_and_coercion() {
         let v = ParamValues::new()
             .with("b", ParamValue::Text("yes".into()))
-            .with("a", ParamValue::Text("0x10".into()))
-            .with("l", ParamValue::Text("x".into()))
+            .with("n", ParamValue::Text("16".into()))
             .with("d", ParamValue::Text("symbol".into()));
         let r = v.resolve(&specs()).unwrap();
         assert!(r.bool("b"));
         assert_eq!(r.text("c"), "one");
-        assert_eq!(r.opt_u64("a"), Some(16));
-        assert_eq!(r.list("l"), ["x"]);
+        assert_eq!(r.int("n"), 16);
         assert_eq!(r.dimension("d").id, "symbol");
     }
 
@@ -577,17 +519,15 @@ mod tests {
     fn visibility_and_text() {
         let specs = vec![
             ParamSpec::choice("src", "S", &[("dim", "D"), ("level", "L")]),
-            ParamSpec::level("level", "L").visible_when("src", "level"),
+            ParamSpec::int("level", "L", 0, 20, 7).visible_when("src", "level"),
         ];
         let v = ParamValues::new();
         assert!(!specs[1].is_visible(&v, &specs));
         let v = v.with("src", ParamValue::Text("level".into()));
         assert!(specs[1].is_visible(&v, &specs));
-        assert_eq!(value_text(&specs[1], &ParamValue::Int(-1)), "");
-        let a = ParamSpec::address("a", "A");
-        let typed = check_value(&a, &ParamValue::Text("4K".into())).unwrap();
-        assert_eq!(value_text(&a, &typed), "0x1000");
-        assert!(check_value(&a, &ParamValue::Text("4Q".into())).is_err());
+        let typed = check_value(&specs[1], &ParamValue::Text(" 12 ".into())).unwrap();
+        assert_eq!(value_text(&typed), "12");
+        assert!(check_value(&specs[1], &ParamValue::Text("21".into())).is_err());
     }
 
     #[test]
@@ -596,7 +536,5 @@ mod tests {
         assert!(unknown.resolve(&specs()).is_err());
         let bad = ParamValues::new().with("c", ParamValue::Text("three".into()));
         assert!(bad.resolve(&specs()).is_err());
-        let empty_addr = ParamValues::new().with("a", ParamValue::Text(" ".into()));
-        assert_eq!(empty_addr.resolve(&specs()).unwrap().opt_u64("a"), None);
     }
 }

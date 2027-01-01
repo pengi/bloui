@@ -2,12 +2,18 @@
 //! Linker maps, memory regions and free space on the Cortex-M fixture.
 
 mod common;
-use bloui::engine::{AnalysisTree, Runner};
+use bloui::engine::{AnalysisTree, StageStatus};
 use bloui::model::Metric;
-use bloui::param::ParamValue;
-use bloui::registry::Registry;
+use bloui::pipeline::{Attach, Stage};
 use common::*;
-use std::sync::Arc;
+
+fn no_map() -> Stage {
+    open_with(FW, |o| o.map = Attach::Off)
+}
+
+fn with_free() -> Stage {
+    open_with(FW, |o| o.free_space = true)
+}
 
 fn map() -> bloui::model::LinkMap {
     bloui::linkmap::load(&fixture("cortexm/fw.map")).unwrap()
@@ -72,26 +78,14 @@ fn map_is_attached_automatically() {
     let (result, _) = run(vec![open(FW)]);
     assert!(result.state.binaries[0].attachments.linkmap.is_some());
     assert!(result.reports[0].notes[0].starts_with("attached "));
-    let off = stage(
-        "open-file",
-        &[
-            ("path", text(fixture(FW).to_str().unwrap())),
-            ("map", text("off")),
-        ],
-    );
-    let (result, _) = run(vec![off]);
+    let (result, _) = run(vec![no_map()]);
     assert!(result.state.binaries[0].attachments.linkmap.is_none());
 }
 
 #[test]
 fn regions_add_up_with_free_space() {
     let t = tree(
-        vec![
-            open(FW),
-            split("memory-region"),
-            stage("free-space", &[]),
-            split("section"),
-        ],
+        vec![with_free(), split("memory-region"), split("section")],
         Metric::Memory,
     );
     assert_eq!(find(&t, &["FLASH"]).unwrap().sizes.memory, 64 * 1024);
@@ -107,31 +101,36 @@ fn regions_add_up_with_free_space() {
 }
 
 #[test]
-fn free_space_before_the_split() {
-    // Free space added first is labeled by later splits.
+fn free_space_in_later_blocks() {
+    let free = 0x10000 - 0x67c - 8 + 0x4000 - 0x1a4 - 0x404;
+    let t = tree(vec![with_free(), split("section")], Metric::Memory);
+    assert_eq!(find(&t, &["[free]"]).unwrap().sizes.memory, free);
+    // Filters see it too.
+    let only_free = vec![with_free(), only("section", &["[free]"])];
+    assert_eq!(tree(only_free, Metric::Memory).root().sizes.memory, free);
+    // Opened after a split, it gets that level.
     let t = tree(
-        vec![open(FW), stage("free-space", &[]), split("memory-region")],
+        vec![open(HOST), split("section"), with_free()],
         Metric::Memory,
     );
-    assert_eq!(find(&t, &["FLASH"]).unwrap().sizes.memory, 64 * 1024);
-    let t = tree(
-        vec![open(FW), stage("free-space", &[]), split("section")],
-        Metric::Memory,
-    );
+    assert_eq!(find(&t, &["[free]"]).unwrap().sizes.memory, free);
+}
+
+#[test]
+fn free_space_needs_regions() {
+    let open = open_with(HOST, |o| o.free_space = true);
+    let (result, _) = run(vec![open]);
     assert_eq!(
-        find(&t, &["[free]"]).unwrap().sizes.memory,
-        0x10000 - 0x67c - 8 + 0x4000 - 0x1a4 - 0x404
+        result.reports[0].notes,
+        ["warning: free space not added: no memory regions"]
     );
+    assert_eq!(result.reports[0].status, StageStatus::Ok);
 }
 
 #[test]
 fn object_files_cover_flash() {
     let t = tree(
-        vec![
-            open(FW),
-            stage("filter-space", &[("keep", text("load"))]),
-            split("object-file"),
-        ],
+        vec![open(FW), in_flash(), split("object-file")],
         Metric::Load,
     );
     let total = t.root().sizes.load;
@@ -163,18 +162,12 @@ fn input_sections() {
 
 #[test]
 fn manual_regions_replace_the_maps() {
-    let regions = ParamValue::List(vec![
-        "CODE:0x08000000:1K".into(),
-        "REST:0x08000400:63K".into(),
-    ]);
-    let t = tree(
-        vec![
-            open(FW),
-            stage("memory-regions", &[("regions", regions)]),
-            split("memory-region"),
-        ],
-        Metric::Memory,
-    );
+    let regions = ["CODE:0x08000000:1K", "REST:0x08000400:63K"];
+    let open = |regions: &[&str]| {
+        let regions = regions.iter().map(|r| r.parse().unwrap()).collect();
+        open_with(FW, |o| o.regions = regions)
+    };
+    let t = tree(vec![open(&regions), split("memory-region")], Metric::Memory);
     let names: Vec<_> = t
         .children(AnalysisTree::ROOT)
         .iter()
@@ -182,30 +175,15 @@ fn manual_regions_replace_the_maps() {
         .collect();
     assert!(names.contains(&"CODE") && names.contains(&"REST") && !names.contains(&"FLASH"));
     assert_eq!(find(&t, &["CODE"]).unwrap().sizes.memory, 1024);
+    for bad in ["CODE", ":0:1K", "CODE:x:1K", "CODE:0:1Q", "A:0:1:rx:2"] {
+        assert!(bad.parse::<bloui::model::MemoryRegion>().is_err(), "{bad}");
+    }
 }
 
 #[test]
 fn region_unavailable_without_map() {
-    let off = stage(
-        "open-file",
-        &[
-            ("path", text(fixture(FW).to_str().unwrap())),
-            ("map", text("off")),
-        ],
-    );
-    let mut runner =
-        bloui::engine::Runner::new(std::sync::Arc::new(bloui::registry::Registry::builtin()));
-    let r = runner.run(&bloui::pipeline::Pipeline {
-        stages: vec![off, split("memory-region"), stage("free-space", &[])],
-    });
-    assert!(matches!(
-        r.reports[1].status,
-        bloui::engine::StageStatus::Unavailable(_)
-    ));
-    assert!(matches!(
-        r.reports[2].status,
-        bloui::engine::StageStatus::Unavailable(_)
-    ));
+    let r = runner().run(&[no_map(), split("memory-region")].into_iter().collect());
+    assert!(matches!(r.reports[1].status, StageStatus::Unavailable(_)));
 }
 
 #[test]
@@ -216,8 +194,9 @@ fn late_input_gets_existing_levels() {
     assert!(find(&t, &["[not split]"]).is_none());
 }
 
+/// A build writes the map and the binary at different moments.
 #[test]
-fn stale_map_stage_fails() {
+fn a_map_by_hand_that_does_not_fit_is_left_out() {
     let dir = std::env::temp_dir().join(format!("bloui-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let text_map = std::fs::read_to_string(fixture("cortexm/fw.map")).unwrap();
@@ -228,60 +207,65 @@ fn stale_map_stage_fails() {
     assert_ne!(stale, text_map);
     let path = dir.join("stale.map");
     std::fs::write(&path, stale).unwrap();
-    let mut runner =
-        bloui::engine::Runner::new(std::sync::Arc::new(bloui::registry::Registry::builtin()));
-    let r = runner.run(&bloui::pipeline::Pipeline {
-        stages: vec![
-            stage(
-                "open-file",
-                &[
-                    ("path", text(fixture(FW).to_str().unwrap())),
-                    ("map", text("off")),
-                ],
-            ),
-            stage("linker-map", &[("path", text(path.to_str().unwrap()))]),
-        ],
-    });
-    std::fs::remove_dir_all(&dir).unwrap();
-    match &r.reports[1].status {
-        bloui::engine::StageStatus::Failed(e) => assert!(e.contains("doesn't match"), "{e}"),
-        s => panic!("{s:?}"),
+    let missing = dir.join("missing.map");
+    let mut runner = runner();
+    let mut open = |map: &std::path::Path| {
+        let open = open_with(FW, |o| o.map = Attach::File(map.into()));
+        runner.run(&[open].into_iter().collect())
+    };
+    for (map, why) in [(&path, "doesn't match"), (&missing, "missing.map")] {
+        let r = open(map);
+        let report = &r.reports[0];
+        assert_eq!(report.status, StageStatus::Ok);
+        let [note] = &report.notes[..] else {
+            panic!("{:?}", report.notes);
+        };
+        assert!(note.starts_with("warning: linker map not attached: "));
+        assert!(note.contains(why), "{note}");
+        assert!(r.state.binaries[0].attachments.linkmap.is_none());
+        assert_eq!(r.state.set.total().file, read(FW).data.len() as u64);
+        // Watched, so the view recovers when the map is there.
+        assert!(r.files().contains(map));
     }
+    let map = fixture("cortexm/fw.map");
+    let r = open(&map);
+    assert_eq!(r.reports[0].notes, [format!("attached {}", map.display())]);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn default_pipeline_for_an_input() {
-    // With a map: regions, free space, sections, symbols.
-    let p = bloui::project::for_input(&fixture(FW));
-    let (result, runner) = run(p.stages);
-    let t = AnalysisTree::build(&result.state, &runner.ctx.interner, Metric::Memory);
-    assert_eq!(t.levels.len(), 3);
-    assert!(find(&t, &["FLASH", "[free]"]).is_some());
-    assert!(find(&t, &["FLASH", ".text"]).is_some());
-    // Without one, the region stages are skipped and the rest still runs.
-    let p = bloui::project::for_input(&fixture(HOST));
-    let mut runner = Runner::new(Arc::new(Registry::builtin()));
-    let result = runner.run(&p);
-    let skipped: Vec<_> = result.errors().map(|(i, _)| i).collect();
-    assert_eq!(skipped, [1, 2]);
-    let t = AnalysisTree::build(&result.state, &runner.ctx.interner, Metric::Memory);
-    assert!(find(&t, &[".text"]).is_some());
+    for (input, load, unit) in [
+        (FW, 0x67c + 8, "main.c"),
+        (HOST, read_loaded(HOST), "hello.c"),
+    ] {
+        let p = bloui::project::for_input(&fixture(input));
+        assert_eq!(p.color(), Some(2));
+        let (result, runner) = run_pipeline(&p);
+        let t = AnalysisTree::build(&result.state, &runner.ctx.interner, Metric::Memory);
+        let levels: Vec<&str> = t.levels.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(levels, ["compile unit", "symbol"]);
+        // Everything that is stored, and nothing else.
+        assert_eq!(t.root().sizes.load, load, "{input}");
+        assert_eq!(t.root().sizes.memory, load, "{input}");
+        assert!(find(&t, &[unit, "main"]).is_some(), "{input}");
+    }
+}
+
+fn read_loaded(rel: &str) -> u64 {
+    tree(vec![open(rel)], Metric::Load).root().sizes.load
 }
 
 #[test]
 fn files_read_are_reported() {
-    let mut runner = Runner::new(Arc::new(Registry::builtin()));
-    let p = bloui::pipeline::Pipeline {
-        stages: vec![open(FW), split("section")],
-    };
+    let mut runner = runner();
+    let p = [open(FW), split("section")].into_iter().collect();
     let want = [fixture("cortexm/fw.elf"), fixture("cortexm/fw.map")];
     assert_eq!(runner.run(&p).files(), want);
     // Cached stages keep their files.
     assert_eq!(runner.run(&p).files(), want);
     // A missing input is reported too, so it can be watched.
-    let p = bloui::pipeline::Pipeline {
-        stages: vec![open("cortexm/missing.elf")],
-    };
+    let p = [open("cortexm/missing.elf")].into_iter().collect();
     let result = runner.run(&p);
     assert!(result.errors().next().is_some());
     assert_eq!(result.files(), [fixture("cortexm/missing.elf")]);

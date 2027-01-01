@@ -1,13 +1,11 @@
-Pipeline (memory):
-   1. open fw.elf                      0 → 3.04Ki      +3.04Ki  ok
+Pipeline (size):
+   1. open fw.elf (regions BOOT, APP; free space)                0 → 82.3Ki      +82.3Ki  ok
       attached ./cortexm/fw.map
-   2. regions BOOT, APP           3.04Ki → 3.04Ki           +0  ok
-   3. split by memory-region      3.04Ki → 3.04Ki           +0  ok
-   4. free space                  3.04Ki → 65.4Ki      +62.4Ki  ok
       fw.elf: 63868 bytes free in 2 regions
-   5. keep memory                 65.4Ki → 65.4Ki           +0  ok
+   2. split by memory region                                82.3Ki → 82.3Ki           +0  ok
+   3. keep placement: flash, flash > RAM, image, +4 more    82.3Ki → 65.4Ki      -16.9Ki  ok
 
-     FILE    MEMORY      LOAD      %M  memory region
+     FILE    MEMORY      LOAD      %S  memory region
    1.63Ki    65.4Ki    1.63Ki  100.0%  TOTAL
         0    60.0Ki         0   91.7%  ├─ APP
    1.63Ki    4.00Ki    1.63Ki    6.1%  ├─ BOOT

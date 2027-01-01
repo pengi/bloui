@@ -53,7 +53,7 @@ impl Fragment {
 /// Describes one tree level.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LevelInfo {
-    /// Display name, e.g. "section".
+    /// The dimension's display name, e.g. "section".
     pub name: String,
     /// The dimension that made it, with its parameters.
     pub dim: DimRef,

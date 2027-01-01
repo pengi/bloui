@@ -10,18 +10,19 @@
   built for embedded (Cortex-M) builds first.
 </p>
 
-![Bloui showing its own binary, split by section, crate and symbol](docs/images/screenshot.png)
+![Bloui showing its own binary, with the dialog of a split by crate open](docs/images/screenshot.png)
 
-*Bloui looking at its own binary: by section, then crate, then symbol,
-colored by crate.*
+*Bloui's own binary, split and colored by crate. The dialog filters the
+crates.*
 
 ## Why Bloui
 
 - **Treemap and tree list, side by side.** Big symbols jump out as big
   tiles. Click a tile to find it in the list; double-click to zoom in.
-- **A pipeline you edit live.** Split by section, symbol, memory region,
-  object file, source file and more, filter things out, and see the
-  result change as you type. Undo and redo included.
+- **A pipeline of blocks.** Filter and split by section, placement, symbol,
+  compile unit, memory region, object file and more, with a preview while
+  you edit. A new file shows what is stored in flash, by compile unit and
+  symbol. Undo and redo included.
 - **Knows embedded builds.** Reads GNU ld linker maps: FLASH and RAM
   regions, free space, object files and archive members.
 - **Reads debug info.** Compile units, source files and functions (also
@@ -41,8 +42,8 @@ colored by crate.*
 and treemap PNGs.
 
 ```console
-$ bloui-cli -i fw.elf -k load -s section -s symbol -m load -n 3
-     FILE    MEMORY      LOAD      %L  section › symbol
+$ bloui-cli -i fw.elf -k load -s section -s symbol -n 3
+     FILE    MEMORY      LOAD      %S  section › symbol
    1.63Ki    1.63Ki    1.63Ki  100.0%  TOTAL
    1.29Ki    1.29Ki    1.29Ki   79.1%  ├─ .text
       784       784       784   47.0%  │  ├─ __udivmoddi4
@@ -76,7 +77,7 @@ install -Dm644 data/icons/hicolor/scalable/apps/io.github.pengi.bloui.svg \
 
 Everything else is in [docs/](docs/README.md): [the GUI](docs/gui.md),
 [the command line](docs/cli.md), [concepts](docs/concepts.md) and [all
-stages and dimensions](docs/reference.md).
+blocks and dimensions](docs/reference.md).
 
 ## Developed with AI
 

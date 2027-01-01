@@ -85,16 +85,10 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::param::ParamValues;
-    use crate::pipeline::StageConfig;
+    use crate::pipeline::OpenFile;
 
-    fn p(ids: &[&str]) -> Pipeline {
-        Pipeline {
-            stages: ids
-                .iter()
-                .map(|id| StageConfig::new(id, ParamValues::new()))
-                .collect(),
-        }
+    fn p(paths: &[&str]) -> Pipeline {
+        paths.iter().map(OpenFile::new).collect()
     }
 
     #[test]

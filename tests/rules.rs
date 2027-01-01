@@ -1,35 +1,29 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! The rules dimension and the relabel stage.
+//! The rules dimension.
 
 mod common;
 use bloui::engine::AnalysisTree;
 use bloui::model::Metric;
-use bloui::param::{ParamValue, ParamValues};
+use bloui::param::{DimRef, ParamValue};
+use bloui::pipeline::{Block, Stage};
 use common::*;
 
 fn rule_rows(rules: &[&str]) -> ParamValue {
     ParamValue::List(rules.iter().map(|r| (*r).to_owned()).collect())
 }
 
-fn rules_dim(source: ParamValue, rules: &[&str], unmatched: &str) -> ParamValue {
-    ParamValue::Map(
-        ParamValues::new()
-            .with("id", text("rules"))
-            .with("dimension", source)
-            .with("rules", rule_rows(rules))
-            .with("unmatched", text(unmatched)),
-    )
+fn split_by_rules(source: DimRef, rules: &[&str], unmatched: &str) -> Stage {
+    let by = DimRef::new("rules")
+        .with("dimension", source.to_value())
+        .with("rules", rule_rows(rules))
+        .with("unmatched", text(unmatched));
+    Block::split_by(by).into()
 }
 
 #[test]
 fn rules_over_symbol_paths() {
-    let source = ParamValue::Map(
-        ParamValues::new()
-            .with("id", text("symbol-path"))
-            .with("depth", text("2")),
-    );
-    let dim = rules_dim(
-        source,
+    let by_rules = split_by_rules(
+        dim("symbol-path", &[("depth", "2")]),
         &[
             "^hw/uart=>drivers/uart",
             "^hw/RingBuffer=>containers",
@@ -37,10 +31,7 @@ fn rules_over_symbol_paths() {
         ],
         "other",
     );
-    let t = tree(
-        vec![open("cxx/fw.elf"), stage("split", &[("dimension", dim)])],
-        Metric::Load,
-    );
+    let t = tree(vec![open("cxx/fw.elf"), by_rules], Metric::Load);
     let load = |p: &[&str]| find(&t, p).map(|n| n.sizes.load);
     assert_eq!(load(&["drivers", "uart"]), Some(6 + 0x10 + 8));
     assert_eq!(load(&["containers"]), Some(0x16 + 0x18 + 2 * 0x1e));
@@ -62,43 +53,34 @@ fn rules_over_symbol_paths() {
 
 #[test]
 fn rules_keep_unmatched_and_need_a_map() {
-    let dim = rules_dim(text("object-file"), &[r"^libhal\.a/(.*)=>hal/$1"], "keep");
-    let t = tree(
-        vec![open(FW), stage("split", &[("dimension", dim.clone())])],
-        Metric::Load,
+    let by_rules = split_by_rules(
+        DimRef::new("object-file"),
+        &[r"^libhal\.a/(.*)=>hal/$1"],
+        "keep",
     );
+    let t = tree(vec![open(FW), by_rules.clone()], Metric::Load);
     assert!(find(&t, &["hal", "gpio.o"]).is_some());
     assert!(find(&t, &["main.o"]).is_some());
     // Like object-file, unavailable without a linker map: the split is
     // skipped.
-    let mut runner =
-        bloui::engine::Runner::new(std::sync::Arc::new(bloui::registry::Registry::builtin()));
-    let result = runner.run(&bloui::pipeline::Pipeline {
-        stages: vec![open(HOST), stage("split", &[("dimension", dim)])],
-    });
+    let result = runner().run(&[open(HOST), by_rules].into_iter().collect());
     let errors: Vec<_> = result.errors().map(|(i, e)| (i, e.to_string())).collect();
     assert_eq!(errors, [(1, "needs a linker map".to_owned())]);
     assert!(result.state.set.levels.is_empty());
 }
 
 #[test]
-fn relabel_applies_to_later_free_space() {
-    let t = tree(
-        vec![
-            open(FW),
-            split("memory-region"),
-            stage(
-                "relabel",
-                &[("rules", rule_rows(&["^FLASH$=>flash", "^RAM$=>ram"]))],
-            ),
-            stage("free-space", &[]),
-        ],
-        Metric::Memory,
-    );
-    let plain = tree(
-        vec![open(FW), split("memory-region"), stage("free-space", &[])],
-        Metric::Memory,
-    );
+fn rules_over_regions_rename_free_space_too() {
+    let regions = |by: Stage| {
+        let open = open_with(FW, |o| o.free_space = true);
+        tree(vec![open, by], Metric::Memory)
+    };
+    let t = regions(split_by_rules(
+        DimRef::new("memory-region"),
+        &["^FLASH$=>flash", "^RAM$=>ram"],
+        "keep",
+    ));
+    let plain = regions(split("memory-region"));
     let memory = |t: &AnalysisTree, name| find(t, &[name]).map(|n| n.sizes.memory);
     assert_eq!(memory(&t, "flash"), Some(64 * 1024));
     assert_eq!(memory(&t, "ram"), memory(&plain, "RAM"));
@@ -107,19 +89,16 @@ fn relabel_applies_to_later_free_space() {
 }
 
 #[test]
-fn relabel_by_level_name() {
+fn rules_apply_below_other_levels() {
     let t = tree(
         vec![
             open(FW),
-            split("section"),
-            split("symbol"),
-            stage(
-                "relabel",
-                &[
-                    ("level", text("section")),
-                    ("rules", rule_rows(&[r"^\.(text|rodata)$=>code/$1"])),
-                ],
+            split_by_rules(
+                DimRef::new("section"),
+                &[r"^\.(text|rodata)$=>code/$1"],
+                "keep",
             ),
+            split("symbol"),
         ],
         Metric::Load,
     );
@@ -129,22 +108,9 @@ fn relabel_by_level_name() {
 
 #[test]
 fn bad_rules_are_errors() {
-    let mut runner =
-        bloui::engine::Runner::new(std::sync::Arc::new(bloui::registry::Registry::builtin()));
-    let result = runner.run(&bloui::pipeline::Pipeline {
-        stages: vec![
-            open(FW),
-            split("section"),
-            stage("relabel", &[("rules", rule_rows(&["(=>x"]))]),
-        ],
-    });
-    assert!(result.errors().any(|(i, _)| i == 2));
-    let result = runner.run(&bloui::pipeline::Pipeline {
-        stages: vec![
-            open(FW),
-            split("section"),
-            stage("relabel", &[("rules", rule_rows(&["a=>b=>c"]))]),
-        ],
-    });
-    assert!(result.errors().any(|(i, _)| i == 2));
+    for rule in ["(=>x", "a=>b=>c"] {
+        let by_rules = split_by_rules(DimRef::new("section"), &[rule], "keep");
+        let result = runner().run(&[open(FW), by_rules].into_iter().collect());
+        assert!(result.errors().any(|(i, _)| i == 1), "{rule}");
+    }
 }

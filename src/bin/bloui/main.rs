@@ -5,8 +5,11 @@
 //! Usage: `bloui [FILE.elf | PROJECT.bloui.toml]`.
 
 mod app;
+mod choices;
+mod editor;
 mod legend;
 mod pipeline;
+mod style;
 mod tree_view;
 mod treemap;
 mod window;

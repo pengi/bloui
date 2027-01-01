@@ -156,10 +156,13 @@ impl ViewState {
         let size = n.sizes.get(self.metric);
         let total = self.tree.root().sizes.get(self.metric);
         let mut s = format!(
-            "{}   {} bytes {}",
+            "{}   {} bytes{}",
             path.join(" › "),
             size,
-            self.metric.name()
+            match self.metric {
+                Metric::Size => String::new(),
+                m => format!(" {}", m.name()),
+            }
         );
         if total > 0 {
             s.push_str(&format!(" ({:.1}%)", size as f64 * 100.0 / total as f64));

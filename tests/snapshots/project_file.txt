@@ -1,4 +1,4 @@
-     FILE    MEMORY      LOAD      %M  section › symbol
+     FILE    MEMORY      LOAD      %S  section › symbol
    1.63Ki    1.63Ki    1.63Ki  100.0%  TOTAL
    1.29Ki    1.29Ki    1.29Ki   79.1%  ├─ .text
       784       784       784   47.0%  │  ├─ __udivmoddi4

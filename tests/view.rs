@@ -10,9 +10,8 @@ use std::sync::Arc;
 
 fn fw(extra_split: bool) -> Arc<AnalysisTree> {
     let mut stages = vec![
-        open(FW),
+        open_with(FW, |o| o.free_space = true),
         split("memory-region"),
-        stage("free-space", &[]),
         split("section"),
     ];
     if extra_split {
@@ -51,6 +50,12 @@ fn zoom_and_select() {
     assert!(
         v.describe(main)
             .starts_with("FLASH › .text › main   136 bytes memory")
+    );
+    // The single size needs no name.
+    v.metric = Metric::Size;
+    assert!(
+        v.describe(main)
+            .starts_with("FLASH › .text › main   136 bytes (")
     );
 }
 

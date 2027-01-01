@@ -220,9 +220,9 @@ pub fn stats(
 ) {
     let _ = writeln!(out, "Pipeline ({}):", o.sort.name());
     let summaries: Vec<String> = pipeline
-        .stages
+        .stages()
         .iter()
-        .map(|s| bloui::pipeline::summary(s, registry))
+        .map(|s| s.summary(registry))
         .collect();
     let width = summaries
         .iter()
@@ -276,15 +276,10 @@ fn describe_param(p: &ParamSpec) -> String {
     let kind = match &p.kind {
         ParamKind::Bool => "bool".to_owned(),
         ParamKind::Int { min, max } => format!("int {min}..{max}"),
-        ParamKind::Size => "size".to_owned(),
-        ParamKind::Address => "address".to_owned(),
         ParamKind::Text => "text".to_owned(),
         ParamKind::Regex => "regex".to_owned(),
-        ParamKind::Path => "path".to_owned(),
         ParamKind::Choice(items) => items.iter().map(|i| i.value).collect::<Vec<_>>().join("|"),
-        ParamKind::TextList => "list".to_owned(),
         ParamKind::Dimension => "dimension".to_owned(),
-        ParamKind::Level => "level".to_owned(),
         ParamKind::Table { columns, separator } => {
             let row: Vec<String> = columns.iter().map(|c| c.key.to_uppercase()).collect();
             format!("table of {}", row.join(separator))
@@ -292,7 +287,6 @@ fn describe_param(p: &ParamSpec) -> String {
     };
     let default = match &p.default {
         ParamValue::Bool(b) => b.to_string(),
-        ParamValue::Int(i) if p.kind == ParamKind::Level && *i < 0 => "last".into(),
         ParamValue::Int(i) => i.to_string(),
         ParamValue::Text(t) => t.clone(),
         ParamValue::Map(m) => match m.get("id") {
@@ -322,8 +316,8 @@ pub fn presets(
         let kind = if p.builtin { "built-in" } else { "user" };
         let desc = p.project.description.as_deref().unwrap_or("");
         println!("{:<22} [{kind}] {desc}", p.name);
-        for s in &p.project.pipeline.stages {
-            println!("      {}", bloui::pipeline::summary(s, registry));
+        for s in p.project.pipeline.stages() {
+            println!("      {}", s.summary(registry));
         }
     }
     for e in errors {
@@ -332,16 +326,8 @@ pub fn presets(
 }
 
 pub fn list(registry: &Registry) {
-    println!("Stages:");
-    for s in &registry.stages {
-        println!("  {:<14} [{}] {}", s.id(), s.kind().name(), s.description());
-        for p in s.params() {
-            println!("{}", describe_param(&p));
-        }
-    }
-    println!("\nDimensions:");
     for d in &registry.dimensions {
-        println!("  {:<14} {}", d.id(), d.description());
+        println!("{:<14} {}", d.id(), d.description());
         for p in d.params() {
             println!("{}", describe_param(&p));
         }

@@ -2,7 +2,7 @@
 //! The tree list: a `ColumnView` over a lazy `TreeListModel` of nodes.
 
 use bloui::engine::{AnalysisTree, Change, NodeId};
-use bloui::model::{Metric, human};
+use bloui::model::{Metric, Sizes, human};
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gio, glib};
@@ -15,7 +15,7 @@ mod imp {
 
     #[derive(Default)]
     pub struct NodeObject {
-        pub data: OnceCell<(Arc<AnalysisTree>, NodeId, Metric)>,
+        pub data: OnceCell<(Arc<AnalysisTree>, NodeId)>,
     }
 
     #[glib::object_subclass]
@@ -33,13 +33,13 @@ glib::wrapper! {
 }
 
 impl NodeObject {
-    fn new(tree: &Arc<AnalysisTree>, id: NodeId, metric: Metric) -> Self {
+    fn new(tree: &Arc<AnalysisTree>, id: NodeId) -> Self {
         let obj: Self = glib::Object::new();
-        let _ = obj.imp().data.set((tree.clone(), id, metric));
+        let _ = obj.imp().data.set((tree.clone(), id));
         obj
     }
 
-    fn data(&self) -> &(Arc<AnalysisTree>, NodeId, Metric) {
+    fn data(&self) -> &(Arc<AnalysisTree>, NodeId) {
         self.imp().data.get().expect("NodeObject without data")
     }
 
@@ -48,25 +48,25 @@ impl NodeObject {
     }
 
     fn size(&self) -> u64 {
-        let (tree, id, metric) = self.data();
-        tree.node(*id).sizes.get(*metric)
+        let (tree, id) = self.data();
+        bytes(tree.node(*id).sizes)
     }
 
     /// Share of the parent (the root: 1).
     fn share_of_parent(&self) -> f64 {
-        let (tree, id, metric) = self.data();
+        let (tree, id) = self.data();
         let parent = tree.node(*id).parent.unwrap_or(AnalysisTree::ROOT);
-        share(self.size(), tree.node(parent).sizes.get(*metric))
+        share(self.size(), bytes(tree.node(parent).sizes))
     }
 
     fn change(&self) -> Change {
-        let (tree, id, metric) = self.data();
-        tree.node(*id).change(*metric)
+        let (tree, id) = self.data();
+        tree.node(*id).change(Metric::Size)
     }
 
     /// The CSS class for the node's change, for a diff.
     fn change_class(&self) -> Option<&'static str> {
-        let (tree, _, _) = self.data();
+        let (tree, _) = self.data();
         if !tree.has_base {
             return None;
         }
@@ -80,9 +80,13 @@ impl NodeObject {
     }
 
     fn share_of_total(&self) -> f64 {
-        let (tree, _, metric) = self.data();
-        share(self.size(), tree.root().sizes.get(*metric))
+        let (tree, _) = self.data();
+        share(self.size(), bytes(tree.root().sizes))
     }
+}
+
+fn bytes(sizes: Sizes) -> u64 {
+    sizes.get(Metric::Size)
 }
 
 fn share(part: u64, total: u64) -> f64 {
@@ -93,12 +97,12 @@ fn share(part: u64, total: u64) -> f64 {
     }
 }
 
-fn children_model(tree: &Arc<AnalysisTree>, id: NodeId, metric: Metric) -> gio::ListStore {
+fn children_model(tree: &Arc<AnalysisTree>, id: NodeId) -> gio::ListStore {
     let store = gio::ListStore::new::<NodeObject>();
     let items: Vec<NodeObject> = tree
         .children(id)
         .iter()
-        .map(|&c| NodeObject::new(tree, c, metric))
+        .map(|&c| NodeObject::new(tree, c))
         .collect();
     store.extend_from_slice(&items);
     store
@@ -173,12 +177,12 @@ impl TreeView {
         sortable(&size, "size");
         view.append_column(&size);
         let base = text_column("Base", 1.0, |n| {
-            let (tree, id, metric) = n.data();
-            human(tree.node(*id).base.get(*metric))
+            let (tree, id) = n.data();
+            human(bytes(tree.node(*id).base))
         });
         let delta = text_column("Δ", 1.0, |n| {
-            let (tree, id, metric) = n.data();
-            match tree.node(*id).delta(*metric) {
+            let (tree, id) = n.data();
+            match tree.node(*id).delta(Metric::Size) {
                 0 => "0".into(),
                 d if d > 0 => format!("+{}", human(d as u64)),
                 d => format!("-{}", human(d.unsigned_abs())),
@@ -186,12 +190,12 @@ impl TreeView {
         });
         sortable(&delta, "delta");
         let delta_pct = text_column("Δ%", 1.0, |n| {
-            let (tree, id, metric) = n.data();
+            let (tree, id) = n.data();
             let node = tree.node(*id);
-            match (node.base.get(*metric), node.change(*metric)) {
+            match (bytes(node.base), node.change(Metric::Size)) {
                 (_, Change::New) => "new".into(),
                 (_, Change::Same) => String::new(),
-                (b, _) => format!("{:+.1}", node.delta(*metric) as f64 * 100.0 / b as f64),
+                (b, _) => format!("{:+.1}", node.delta(Metric::Size) as f64 * 100.0 / b as f64),
             }
         });
         let diff_columns = vec![base, delta, delta_pct];
@@ -204,11 +208,11 @@ impl TreeView {
         }));
         view.append_column(&bar_column());
         view.append_column(&text_column("Count", 1.0, |n| {
-            let (tree, id, _) = n.data();
+            let (tree, id) = n.data();
             tree.node(*id).fragments.to_string()
         }));
         view.append_column(&text_column("Address", 0.0, |n| {
-            let (tree, id, _) = n.data();
+            let (tree, id) = n.data();
             tree.node(*id)
                 .vma
                 .map_or(String::new(), |a| format!("{a:#010x}"))
@@ -231,21 +235,21 @@ impl TreeView {
 
     /// Show a new tree. Rows that were expanded stay expanded where the
     /// same path exists.
-    pub fn set_tree(&self, tree: &Arc<AnalysisTree>, metric: Metric) {
+    pub fn set_tree(&self, tree: &Arc<AnalysisTree>) {
         for c in &self.diff_columns {
             c.set_visible(tree.has_base);
         }
         let expanded = self.expanded_paths();
         let root = gio::ListStore::new::<NodeObject>();
-        root.append(&NodeObject::new(tree, AnalysisTree::ROOT, metric));
-        let (t, m) = (tree.clone(), metric);
+        root.append(&NodeObject::new(tree, AnalysisTree::ROOT));
+        let t = tree.clone();
         let model = gtk::TreeListModel::new(root, false, false, move |item| {
             let node = item.downcast_ref::<NodeObject>()?;
             let id = node.id();
             if t.children(id).is_empty() {
                 None
             } else {
-                Some(children_model(&t, id, m).upcast())
+                Some(children_model(&t, id).upcast())
             }
         });
         self.syncing.set(true);
@@ -407,7 +411,7 @@ fn name_column() -> gtk::ColumnViewColumn {
         expander.set_list_row(Some(&row));
         let label = expander.child().and_downcast::<gtk::Label>().unwrap();
         if let Some(node) = node_of(&row) {
-            let (tree, id, _) = node.data();
+            let (tree, id) = node.data();
             let name = &tree.node(*id).name;
             label.set_text(name);
             label.set_tooltip_text(Some(name));

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Relabeling rules: an ordered list of `regex → label`, first match wins.
-//! Used by the `rules` dimension and the `relabel` stage.
+//! Used by the `rules` dimension.
 
 use crate::model::{Interner, Label};
 use crate::param::{ParamSpec, ParamValues};

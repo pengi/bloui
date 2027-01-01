@@ -1,0 +1,2 @@
+--- stderr
+bloui-cli: --free needs an input before it (-i FILE)

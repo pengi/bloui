@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! Lists of all readers, dimensions and stages.
+//! Lists of all readers and dimensions.
 
 use crate::dimension::{Dimension, DimensionFactory};
 use crate::model::Availability;
 use crate::param::DimRef;
-use crate::pipeline::{PipelineState, Stage, StageConfig, StageFactory};
+use crate::pipeline::PipelineState;
 use crate::reader::Reader;
 use crate::{Error, Result};
 
 pub struct Registry {
     pub readers: Vec<Box<dyn Reader>>,
     pub dimensions: Vec<Box<dyn DimensionFactory>>,
-    pub stages: Vec<Box<dyn StageFactory>>,
 }
 
 /// A created dimension, with its cache key.
@@ -47,16 +46,11 @@ impl Registry {
         Registry {
             readers: vec![Box::new(crate::reader::elf::ElfReader)],
             dimensions: crate::dimension::builtin::all(),
-            stages: crate::pipeline::builtin::all(),
         }
     }
 
     pub fn dimension(&self, id: &str) -> Option<&dyn DimensionFactory> {
         self.dimensions.iter().find(|d| d.id() == id).map(|d| &**d)
-    }
-
-    pub fn stage(&self, id: &str) -> Option<&dyn StageFactory> {
-        self.stages.iter().find(|s| s.id() == id).map(|s| &**s)
     }
 
     /// A dimension with the parameters that differ from their defaults:
@@ -67,20 +61,20 @@ impl Registry {
         };
         let specs = factory.params();
         let Ok(params) = r.params.resolve(&specs) else {
-            return format!("{} (invalid)", r.id);
+            return format!("{} (invalid)", factory.name());
         };
         let changed: Vec<String> = specs
             .iter()
             .filter(|s| params.get(s.key) != Some(&s.default))
             .map(|s| {
                 let v = params.get(s.key).unwrap_or(&s.default);
-                format!("{}={}", s.key, crate::param::value_text(s, v))
+                format!("{}={}", s.key, crate::param::value_text(v))
             })
             .collect();
         if changed.is_empty() {
-            r.id.clone()
+            factory.name().to_owned()
         } else {
-            format!("{} ({})", r.id, changed.join(", "))
+            format!("{} ({})", factory.name(), changed.join(", "))
         }
     }
 
@@ -100,14 +94,5 @@ impl Registry {
             key: format!("{}{}", r.id, params.canonical()),
             dim: factory.create(&params, self)?,
         })
-    }
-
-    pub fn create_stage(&self, config: &StageConfig) -> Result<Box<dyn Stage>> {
-        let factory = self.stage(&config.id).ok_or_else(|| Error::Unknown {
-            kind: "stage",
-            id: config.id.clone(),
-        })?;
-        let params = config.params.resolve(&factory.params())?;
-        factory.create(&params, self)
     }
 }

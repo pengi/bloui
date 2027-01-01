@@ -12,7 +12,10 @@ pub fn run() -> glib::ExitCode {
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_OPEN | gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    app.connect_startup(|_| set_icon());
+    app.connect_startup(|_| {
+        set_icon();
+        crate::style::load();
+    });
     app.connect_activate(|app| {
         Window::new(app).window.present();
     });

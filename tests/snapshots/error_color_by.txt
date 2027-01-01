@@ -1,0 +1,2 @@
+--- stderr
+bloui-cli: --color-by: no tree level 1

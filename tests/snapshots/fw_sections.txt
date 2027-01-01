@@ -1,27 +1,27 @@
-     FILE    MEMORY      LOAD      %M  section
+     FILE    MEMORY      LOAD      %S  section
     18976      3108      1668  100.0%  TOTAL
-     1320      1320      1320   42.5%  ├─ .text
-        0      1028         0   33.1%  ├─ .stack
-        0       412         0   13.3%  ├─ .bss
-      172       172       172    5.5%  ├─ .rodata
-      160       160       160    5.1%  ├─ .isr_vector
-        8         8         8    0.3%  ├─ .ARM.exidx
-        8         8         8    0.3%  ├─ .data
-       47         0         0    0.0%  ├─ .ARM.attributes
-       69         0         0    0.0%  ├─ .comment
-     1462         0         0    0.0%  ├─ .debug_abbrev
-      216         0         0    0.0%  ├─ .debug_aranges
-      408         0         0    0.0%  ├─ .debug_frame
-     2089         0         0    0.0%  ├─ .debug_info
-     1594         0         0    0.0%  ├─ .debug_line
-      203         0         0    0.0%  ├─ .debug_line_str
-      492         0         0    0.0%  ├─ .debug_loclists
-      225         0         0    0.0%  ├─ .debug_rnglists
-      672         0         0    0.0%  ├─ .debug_str
-      232         0         0    0.0%  ├─ .shstrtab
-      502         0         0    0.0%  ├─ .strtab
-     1680         0         0    0.0%  ├─ .symtab
-       52         0         0    0.0%  ├─ [ELF header]
-     6357         0         0    0.0%  ├─ [no section]
-      128         0         0    0.0%  ├─ [program headers]
-      880         0         0    0.0%  └─ [section headers]
+     6357         0         0   31.1%  ├─ [no section]
+     2089         0         0   10.2%  ├─ .debug_info
+     1680         0         0    8.2%  ├─ .symtab
+     1594         0         0    7.8%  ├─ .debug_line
+     1462         0         0    7.2%  ├─ .debug_abbrev
+     1320      1320      1320    6.5%  ├─ .text
+        0      1028         0    5.0%  ├─ .stack
+      880         0         0    4.3%  ├─ [section headers]
+      672         0         0    3.3%  ├─ .debug_str
+      502         0         0    2.5%  ├─ .strtab
+      492         0         0    2.4%  ├─ .debug_loclists
+        0       412         0    2.0%  ├─ .bss
+      408         0         0    2.0%  ├─ .debug_frame
+      232         0         0    1.1%  ├─ .shstrtab
+      225         0         0    1.1%  ├─ .debug_rnglists
+      216         0         0    1.1%  ├─ .debug_aranges
+      203         0         0    1.0%  ├─ .debug_line_str
+      172       172       172    0.8%  ├─ .rodata
+      160       160       160    0.8%  ├─ .isr_vector
+      128         0         0    0.6%  ├─ [program headers]
+       69         0         0    0.3%  ├─ .comment
+       52         0         0    0.3%  ├─ [ELF header]
+       47         0         0    0.2%  ├─ .ARM.attributes
+        8         8         8    0.0%  ├─ .ARM.exidx
+        8         8         8    0.0%  └─ .data

@@ -1,27 +1,28 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Size metrics.
 
-use serde::{Deserialize, Serialize};
 use std::ops::{Add, AddAssign, Sub};
 
 /// Which size to look at.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum Metric {
+    /// Every byte once, wherever it is.
+    #[default]
+    Size,
     /// Bytes in the file.
     File,
     /// Bytes allocated at runtime.
-    #[default]
     Memory,
     /// Allocated bytes with content: what goes into flash.
     Load,
 }
 
 impl Metric {
-    pub const ALL: [Metric; 3] = [Metric::File, Metric::Memory, Metric::Load];
+    pub const ALL: [Metric; 4] = [Metric::Size, Metric::File, Metric::Memory, Metric::Load];
 
     pub fn name(self) -> &'static str {
         match self {
+            Metric::Size => "size",
             Metric::File => "file",
             Metric::Memory => "memory",
             Metric::Load => "load",
@@ -30,6 +31,7 @@ impl Metric {
 
     pub fn from_name(name: &str) -> Option<Metric> {
         match name {
+            "size" => Some(Metric::Size),
             "file" => Some(Metric::File),
             "memory" | "mem" | "vm" => Some(Metric::Memory),
             "load" => Some(Metric::Load),
@@ -38,7 +40,8 @@ impl Metric {
     }
 }
 
-/// All three size metrics of something.
+/// The size of something in every [`Metric`]. Every byte is in the file, in
+/// memory, or both; the ones in both are `load`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Sizes {
     pub file: u64,
@@ -49,10 +52,17 @@ pub struct Sizes {
 impl Sizes {
     pub fn get(self, metric: Metric) -> u64 {
         match metric {
+            Metric::Size => self.size(),
             Metric::File => self.file,
             Metric::Memory => self.memory,
             Metric::Load => self.load,
         }
+    }
+
+    /// Every byte once.
+    pub fn size(self) -> u64 {
+        // A difference of sizes can have more `load` than the other two.
+        (self.file + self.memory).saturating_sub(self.load)
     }
 
     pub fn is_zero(self) -> bool {

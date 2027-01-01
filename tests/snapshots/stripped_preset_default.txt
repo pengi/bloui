@@ -1,0 +1,39 @@
+Pipeline (size):
+   1. open buildid.elf                                                  0 → 12264        +12264  ok
+   2. keep placement: flash, flash > RAM, image, image > memory     12264 → 1704         -10560  ok
+   3. split by compile unit                                          1704 → 1704             +0  skipped: no DWARF debug info
+   4. split by symbol                                                1704 → 1704             +0  ok
+
+     FILE    MEMORY      LOAD      %S  symbol
+     1704      1704      1704  100.0%  TOTAL
+      784       784       784   46.0%  ├─ __udivmoddi4
+      160       160       160    9.4%  ├─ vector_table
+      136       136       136    8.0%  ├─ main
+      128       128       128    7.5%  ├─ crc_table
+       76        76        76    4.5%  ├─ uart_read
+      420       420       420   24.6%  └─ [18 more]
+
+Legend (size):
+  #9b52d1       784  46.0%  __udivmoddi4
+  #5a7da8       160   9.4%  vector_table
+  #7da82f       136   8.0%  main
+  #b8875a       128   7.5%  crc_table
+  #8c8cd8        76   4.5%  uart_read
+  #9a9a9a        74   4.3%  [.text]
+  #3b6fe0        44   2.6%  uart_put_hex
+  #e0b02a        42   2.5%  Reset_Handler
+  #d9483b        36   2.1%  USART1_IRQHandler
+  #9a9a9a        36   2.1%  [.note.gnu.build-id]
+  #3fa84c        28   1.6%  gpio_toggle
+  #2baeb8        28   1.6%  uart_puts
+  #d14f9b        27   1.6%  banner
+  #e07a2c        20   1.2%  gpio_init
+  #9b52d1        20   1.2%  uart_init
+  #d9483b        17   1.0%  digits.0
+  #7da82f        16   0.9%  SysTick_Handler
+  #9b52d1        12   0.7%  clock_init
+  #9a9a9a         8   0.5%  [.ARM.exidx]
+  #d9483b         4   0.2%  boot_count
+  #9a9a9a         8   0.5%  [other]
+--- stderr
+bloui-cli: stage 3 (split by compile unit) skipped: no DWARF debug info

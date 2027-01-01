@@ -15,7 +15,7 @@ impl DimensionFactory for RegionDim {
         "memory region"
     }
     fn description(&self) -> &'static str {
-        "Memory region (FLASH, RAM, …) from the linker map or a memory-regions stage"
+        "Memory region (FLASH, RAM, …) from the linker map or entered by hand"
     }
     fn params(&self) -> Vec<ParamSpec> {
         vec![ParamSpec::choice(
@@ -49,7 +49,7 @@ impl Dimension for Regions {
     fn availability(&self, bin: &Binary) -> Availability {
         if bin.memory_regions().is_empty() {
             Availability::Unavailable(
-                "no memory regions: attach a linker map or add a memory-regions stage".into(),
+                "needs a linker map, or memory regions entered by hand".into(),
             )
         } else {
             Availability::Available

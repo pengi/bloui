@@ -3,6 +3,7 @@
 
 use super::linkmap::{LinkMap, MemoryRegion};
 use super::{AddrSpace, Sizes, Span};
+use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use std::ops::Deref;
 use std::path::PathBuf;
@@ -174,7 +175,7 @@ pub struct Chunk {
     pub file: Option<u64>,
     pub vma: Option<u64>,
     pub lma: Option<u64>,
-    /// Free space in a memory region, added by the `free-space` stage.
+    /// Free space in a memory region, not part of the file.
     pub free: bool,
 }
 
@@ -449,18 +450,19 @@ impl ChunkTable {
 
 static NEXT_UID: AtomicU64 = AtomicU64::new(1);
 
-/// Data added to a binary by pipeline stages, from outside the binary.
+/// Data added to a binary when it is opened, from outside the binary.
 #[derive(Debug, Clone, Default)]
 pub struct Attachments {
     pub linkmap: Option<Arc<LinkMap>>,
-    /// Memory regions set by a stage. Override the linker map's.
+    /// Memory regions entered by hand. Override the linker map's.
     pub memory_regions: Option<Arc<Vec<MemoryRegion>>>,
     /// Debug information: the binary's own or a separate file's.
     pub debug: Option<Arc<super::DebugSource>>,
 }
 
 /// Which build an input is, when comparing two.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Role {
     #[default]
     Current,
@@ -548,7 +550,7 @@ impl Binary {
         b
     }
 
-    /// The memory regions: set by a stage, or from the linker map.
+    /// The memory regions: entered by hand, or from the linker map.
     pub fn memory_regions(&self) -> &[MemoryRegion] {
         if let Some(r) = &self.attachments.memory_regions {
             r

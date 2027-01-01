@@ -10,9 +10,8 @@ use common::*;
 fn fw_tree() -> AnalysisTree {
     tree(
         vec![
-            open(FW),
+            open_with(FW, |o| o.free_space = true),
             split("memory-region"),
-            stage("free-space", &[]),
             split("object-file"),
             split("input-section"),
         ],
@@ -263,11 +262,7 @@ fn color_by_another_dimension() {
     use bloui::param::DimRef;
     use bloui::render::{ColorBy, legend};
     use std::sync::Arc;
-    let (result, mut runner) = run(vec![
-        open(FW),
-        stage("filter-space", &[("keep", text("load"))]),
-        split("section"),
-    ]);
+    let (result, mut runner) = run(vec![open(FW), in_flash(), split("section")]);
     let t = AnalysisTree::build(&result.state, &runner.ctx.interner, Metric::Load);
     let labels = ColorLabels::compute(
         &mut runner.ctx,

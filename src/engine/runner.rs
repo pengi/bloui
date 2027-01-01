@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Running the stages, with a per-stage cache.
 
-use crate::model::{Metric, Sizes};
-use crate::pipeline::{Pipeline, PipelineCtx, PipelineState, StageConfig};
+use crate::model::Sizes;
+use crate::pipeline::{Outcome, Pipeline, PipelineCtx, PipelineState, Stage};
 use crate::registry::Registry;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -43,8 +43,6 @@ pub struct StageReport {
     pub notes: Vec<String>,
     /// Files the stage read (or tried to): inputs, linker maps.
     pub files: Vec<PathBuf>,
-    /// Whether the stage depends on the metric the result is shown in.
-    pub uses_metric: bool,
 }
 
 pub struct RunResult {
@@ -77,9 +75,7 @@ impl RunResult {
 }
 
 struct Cached {
-    config: StageConfig,
-    /// The metric, if the stage used it.
-    metric: Option<Metric>,
+    stage: Stage,
     state: Arc<PipelineState>,
     report: StageReport,
 }
@@ -112,29 +108,8 @@ impl Runner {
     }
 
     pub fn run(&mut self, pipeline: &Pipeline) -> RunResult {
-        let keep = self
-            .cache
-            .iter()
-            .zip(&pipeline.stages)
-            .take_while(|(c, s)| {
-                c.config == **s && c.metric.is_none_or(|m| m == self.ctx.current_metric())
-            })
-            .count();
-        self.cache.truncate(keep);
-        let mut state = self
-            .cache
-            .last()
-            .map_or_else(|| Arc::new(PipelineState::default()), |c| c.state.clone());
-        for config in &pipeline.stages[keep..] {
-            let (next, report) = self.run_stage(config, state);
-            state = next;
-            self.cache.push(Cached {
-                config: config.clone(),
-                metric: report.uses_metric.then(|| self.ctx.current_metric()),
-                state: state.clone(),
-                report,
-            });
-        }
+        let state = self.run_first(pipeline.stages());
+        self.cache.truncate(pipeline.stages().len());
         let live: std::collections::HashSet<u64> = self
             .cache
             .iter()
@@ -147,9 +122,38 @@ impl Runner {
         }
     }
 
+    /// The output of `stages`, the first ones of a pipeline. Runs those that
+    /// aren't cached; if there are any, cached outputs after them are
+    /// outdated and dropped.
+    pub(super) fn run_first(&mut self, stages: &[Stage]) -> Arc<PipelineState> {
+        let keep = self
+            .cache
+            .iter()
+            .zip(stages)
+            .take_while(|(cached, stage)| cached.stage == **stage)
+            .count();
+        if keep < stages.len() {
+            self.cache.truncate(keep);
+        }
+        let mut state = match keep {
+            0 => Arc::new(PipelineState::default()),
+            n => self.cache[n - 1].state.clone(),
+        };
+        for stage in &stages[keep..] {
+            let (next, report) = self.run_stage(stage, state);
+            state = next;
+            self.cache.push(Cached {
+                stage: stage.clone(),
+                state: state.clone(),
+                report,
+            });
+        }
+        state
+    }
+
     fn run_stage(
         &mut self,
-        config: &StageConfig,
+        stage: &Stage,
         input: Arc<PipelineState>,
     ) -> (Arc<PipelineState>, StageReport) {
         let in_total = input.current_total();
@@ -164,28 +168,19 @@ impl Runner {
             },
             notes: Vec::new(),
             files: Vec::new(),
-            uses_metric: false,
         };
-        if !config.enabled {
+        if !stage.enabled() {
             return (input, pass(StageStatus::Disabled));
-        }
-        let stage = match self.ctx.registry.clone().create_stage(config) {
-            Ok(s) => s,
-            Err(e) => return (input, pass(StageStatus::Failed(e.to_string()))),
-        };
-        if let crate::model::Availability::Unavailable(why) = stage.check(&self.ctx, &input) {
-            return (input, pass(StageStatus::Unavailable(why)));
         }
         let result = stage.apply(&mut self.ctx, (*input).clone());
         let notes = self.ctx.take_notes();
         let files = self.ctx.take_read_files();
-        let uses_metric = self.ctx.take_metric_read();
         match result {
-            Ok(out) => {
+            Ok(Outcome::Unavailable(why)) => (input, pass(StageStatus::Unavailable(why))),
+            Ok(Outcome::Done(out)) => {
                 let report = StageReport {
                     notes,
                     files,
-                    uses_metric,
                     status: StageStatus::Ok,
                     stats: StageStats {
                         input: in_total,
@@ -200,7 +195,6 @@ impl Runner {
                 let mut report = pass(StageStatus::Failed(e.to_string()));
                 report.notes = notes;
                 report.files = files;
-                report.uses_metric = uses_metric;
                 (input, report)
             }
         }

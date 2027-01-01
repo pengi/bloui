@@ -1,10 +1,10 @@
 Pipeline (load):
-   1. open v2.elf                      0 → 1700          +1700  ok
+   1. open v2.elf                                                       0 → 1700          +1700  ok
       attached ./diff/v2.map
-   2. compare with v1.elf           1700 → 1700             +0  ok
+   2. compare with v1.elf                                            1700 → 1700             +0  ok
       attached ./diff/v1.map
-   3. keep load                     1700 → 1700             +0  ok
-   4. split by symbol               1700 → 1700             +0  ok
+   3. keep placement: flash, flash > RAM, image, image > memory      1700 → 1700             +0  ok
+   4. split by symbol                                                1700 → 1700             +0  ok
 
      BASE      LOAD     DELTA  CHANGE  symbol
      1668      1700       +32   +1.9%  TOTAL

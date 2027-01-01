@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Dimensions label the bytes of a binary: by section, symbol, memory
-//! region, and so on. Split and filter stages use them, and so does
-//! "color by" in the GUI.
+//! region, and so on. Blocks filter, split and color by them.
 
 pub mod builtin;
 

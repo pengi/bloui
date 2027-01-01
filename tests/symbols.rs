@@ -3,20 +3,10 @@
 
 mod common;
 use bloui::model::Metric;
-use bloui::param::{ParamValue, ParamValues};
 use common::*;
 
 const CXX: &str = "cxx/fw.elf";
 const RUST: &str = "rust/fw.elf";
-
-/// A split by a dimension with parameters.
-fn split_with(dim: &str, params: &[(&str, &str)]) -> bloui::pipeline::StageConfig {
-    let mut map = ParamValues::new().with("id", text(dim));
-    for (k, v) in params {
-        map.set(k, text(v));
-    }
-    stage("split", &[("dimension", ParamValue::Map(map))])
-}
 
 fn load_size(t: &bloui::engine::AnalysisTree, path: &[&str]) -> Option<u64> {
     find(t, path).map(|n| n.sizes.load)

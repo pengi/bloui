@@ -1,50 +1,92 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! The processing pipeline: stages, their configuration and context.
+//! The processing pipeline: its stages, and the context they run in.
 
-pub mod builtin;
+mod attach;
+mod block;
+mod free_space;
 mod history;
+mod open_file;
+mod stages;
 
+pub use attach::{attach_debug_file, attach_linkmap, find_debug_file};
+pub use block::{Block, Selection, Selector};
 pub use history::History;
+pub use open_file::{Attach, OpenFile};
+pub(crate) use open_file::{is_default, is_true, yes};
+pub use stages::Pipeline;
 
 use crate::Result;
 use crate::dimension::Dimension;
 use crate::engine::{ResolvedLabels, translate};
-use crate::model::{
-    Availability, Binary, BinaryId, Fragment, FragmentSet, Interner, Label, Metric,
-};
-use crate::param::{ParamSpec, ParamValues};
-use crate::registry::Registry;
-use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use crate::model::{Binary, BinaryId, Fragment, FragmentSet, Interner, Label};
+use crate::registry::{DimHandle, Registry};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum StageKind {
+/// A step of a [`Pipeline`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stage {
     /// Adds a binary and all its bytes.
-    Input,
-    /// Adds data from outside the binary (linker map, …).
-    Attach,
-    /// Cuts fragments and adds a tree level.
-    Split,
-    /// Removes fragments.
-    Filter,
-    /// Regroups or renames.
-    Transform,
-    /// Adds fragments, such as free space.
-    Add,
+    Open(OpenFile),
+    /// Filters and splits the bytes before it by a dimension.
+    Block(Block),
 }
 
-impl StageKind {
-    pub fn name(self) -> &'static str {
+impl From<OpenFile> for Stage {
+    fn from(open: OpenFile) -> Self {
+        Stage::Open(open)
+    }
+}
+
+impl From<Block> for Stage {
+    fn from(block: Block) -> Self {
+        Stage::Block(block)
+    }
+}
+
+/// What running a stage gave.
+pub(crate) enum Outcome {
+    Done(PipelineState),
+    /// The stage can't run on its input, for this reason.
+    Unavailable(String),
+}
+
+impl Stage {
+    pub fn enabled(&self) -> bool {
         match self {
-            StageKind::Input => "input",
-            StageKind::Attach => "attach",
-            StageKind::Split => "split",
-            StageKind::Filter => "filter",
-            StageKind::Transform => "transform",
-            StageKind::Add => "add",
+            Stage::Open(o) => o.enabled,
+            Stage::Block(b) => b.enabled,
+        }
+    }
+
+    fn set_enabled(&mut self, enabled: bool) {
+        match self {
+            Stage::Open(o) => o.enabled = enabled,
+            Stage::Block(b) => b.enabled = enabled,
+        }
+    }
+
+    pub fn block(&self) -> Option<&Block> {
+        match self {
+            Stage::Open(_) => None,
+            Stage::Block(b) => Some(b),
+        }
+    }
+
+    /// One line about the stage, like `split by section`.
+    pub fn summary(&self, registry: &Registry) -> String {
+        match self {
+            Stage::Open(o) => o.summary(),
+            Stage::Block(b) => b.summary(registry),
+        }
+    }
+
+    pub(crate) fn apply(&self, ctx: &mut PipelineCtx, input: PipelineState) -> Result<Outcome> {
+        match self {
+            Stage::Open(o) => o.apply(ctx, input).map(Outcome::Done),
+            Stage::Block(b) => b.apply(ctx, input),
         }
     }
 }
@@ -75,21 +117,6 @@ impl PipelineState {
     pub fn binary(&self, id: BinaryId) -> &Arc<Binary> {
         &self.binaries[id.0 as usize]
     }
-
-    /// A binary by name; the last one opened if `name` is empty.
-    pub fn find_binary(&self, name: &str) -> Option<BinaryId> {
-        if name.is_empty() {
-            return self
-                .binaries
-                .len()
-                .checked_sub(1)
-                .map(|i| BinaryId(i as u32));
-        }
-        self.binaries
-            .iter()
-            .position(|b| b.name == name)
-            .map(|i| BinaryId(i as u32))
-    }
 }
 
 /// Path, reader id and display name of a loaded file.
@@ -102,51 +129,27 @@ pub struct PipelineCtx {
     /// Relative input paths are resolved against this.
     pub base_dir: PathBuf,
     labels: HashMap<(u64, String), Arc<ResolvedLabels>>,
+    /// Keys in `labels` that only previews use, oldest first.
+    previewed: Vec<String>,
     files: HashMap<FileKey, (Option<SystemTime>, Arc<Binary>)>,
     derived: HashMap<(u64, String), Arc<Binary>>,
     notes: Vec<String>,
     /// Files the running stage read (or tried to).
     read: Vec<PathBuf>,
-    /// The metric the result is shown in; see [`PipelineCtx::metric`].
-    metric: Metric,
-    /// Whether the running stage asked for the metric.
-    metric_read: bool,
 }
 
 impl PipelineCtx {
-    /// The metric the result will be shown in (`-m` on the command line,
-    /// the view's metric in the GUI), for stages with a "the view's
-    /// metric" option. The runner reruns a stage that asked for it when the
-    /// metric changes.
-    pub fn metric(&mut self) -> Metric {
-        self.metric_read = true;
-        self.metric
-    }
-
-    pub fn set_metric(&mut self, metric: Metric) {
-        self.metric = metric;
-    }
-
-    pub(crate) fn current_metric(&self) -> Metric {
-        self.metric
-    }
-
-    pub(crate) fn take_metric_read(&mut self) -> bool {
-        std::mem::take(&mut self.metric_read)
-    }
-
     pub fn new(registry: Arc<Registry>) -> Self {
         PipelineCtx {
             registry,
             interner: Interner::new(),
             base_dir: PathBuf::from("."),
             labels: HashMap::new(),
+            previewed: Vec::new(),
             files: HashMap::new(),
             derived: HashMap::new(),
             notes: Vec::new(),
             read: Vec::new(),
-            metric: Metric::default(),
-            metric_read: false,
         }
     }
 
@@ -183,6 +186,7 @@ impl PipelineCtx {
         key: &str,
         dim: &dyn Dimension,
     ) -> Result<Arc<ResolvedLabels>> {
+        self.previewed.retain(|p| p != key);
         let k = (bin.uid, key.to_owned());
         if let Some(l) = self.labels.get(&k) {
             return Ok(l.clone());
@@ -191,6 +195,31 @@ impl PipelineCtx {
         let resolved = Arc::new(translate::resolve(bin, labeling));
         self.labels.insert(k, resolved.clone());
         Ok(resolved)
+    }
+
+    /// Run `f` for a preview. Labels that only previews use are dropped
+    /// after a few previews without them: typing a pattern makes new ones
+    /// on every keystroke.
+    pub(crate) fn previewing<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        const KEPT: usize = 8;
+        let keys = |ctx: &Self| -> BTreeSet<String> {
+            let all = ctx.labels.keys().map(|(_, key)| key);
+            all.filter(|k| !ctx.previewed.contains(k))
+                .cloned()
+                .collect()
+        };
+        let used_by_runs = keys(self);
+        let out = f(self);
+        // Using labels takes them off the list, so these are new or used
+        // again.
+        let used = keys(self);
+        self.previewed
+            .extend(used.difference(&used_by_runs).cloned());
+        let excess = self.previewed.len().saturating_sub(KEPT);
+        for key in self.previewed.drain(..excess) {
+            self.labels.retain(|(_, k), _| *k != key);
+        }
+        out
     }
 
     /// Labels for every binary in a state, indexed by [`BinaryId`].
@@ -225,10 +254,24 @@ impl PipelineCtx {
         Ok(b)
     }
 
-    /// Drop cached data of binaries that are no longer in use.
+    /// Drop cached data of binaries that are no longer in use. The
+    /// binaries that a live one derives from stay, so opening a file again
+    /// with other options doesn't read its debug info again.
     pub fn retain_binaries(&mut self, live: &HashSet<u64>) {
         self.labels.retain(|(uid, _), _| live.contains(uid));
-        self.derived.retain(|_, b| live.contains(&b.uid));
+        let mut used = live.clone();
+        loop {
+            let before = used.len();
+            for ((from, _), b) in &self.derived {
+                if used.contains(&b.uid) {
+                    used.insert(*from);
+                }
+            }
+            if used.len() == before {
+                break;
+            }
+        }
+        self.derived.retain(|_, b| used.contains(&b.uid));
     }
 
     pub fn resolve_path(&self, path: &Path) -> PathBuf {
@@ -302,6 +345,21 @@ impl PipelineCtx {
         Ok(())
     }
 
+    /// Cut every fragment by a dimension, and add the label to each piece.
+    pub(crate) fn label_all(
+        &mut self,
+        state: &PipelineState,
+        fragments: &[Fragment],
+        dim: &DimHandle,
+    ) -> Result<Vec<Fragment>> {
+        let mut out = Vec::with_capacity(fragments.len());
+        self.cut_all(state, fragments, &dim.key, &*dim.dim, |mut f, label, _| {
+            f.labels.push(label.clone());
+            out.push(f);
+        })?;
+        Ok(out)
+    }
+
     /// Label new fragments (of a file opened late, or free space) by the
     /// dimensions of the existing tree levels, as if they had been there
     /// when those levels were split. Filters before are not applied.
@@ -313,82 +371,8 @@ impl PipelineCtx {
         let registry = self.registry.clone();
         for level in &state.set.levels {
             let dim = registry.create_dimension(&level.dim)?;
-            let mut out = Vec::with_capacity(fragments.len());
-            self.cut_all(state, &fragments, &dim.key, &*dim.dim, |mut f, label, _| {
-                f.labels.push(label.clone());
-                out.push(f);
-            })?;
-            fragments = out;
+            fragments = self.label_all(state, &fragments, &dim)?;
         }
         Ok(fragments)
     }
-}
-
-/// A stage in a pipeline, as stored in a project file.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct StageConfig {
-    pub id: String,
-    #[serde(default = "yes", skip_serializing_if = "is_true")]
-    pub enabled: bool,
-    #[serde(flatten)]
-    pub params: ParamValues,
-}
-
-fn yes() -> bool {
-    true
-}
-
-fn is_true(b: &bool) -> bool {
-    *b
-}
-
-impl StageConfig {
-    pub fn new(id: &str, params: ParamValues) -> Self {
-        StageConfig {
-            id: id.into(),
-            enabled: true,
-            params,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Pipeline {
-    #[serde(default, rename = "stage")]
-    pub stages: Vec<StageConfig>,
-}
-
-pub trait StageFactory: Send + Sync {
-    /// Stable id, used in project files: `"split"`.
-    fn id(&self) -> &'static str;
-    fn kind(&self) -> StageKind;
-    fn name(&self) -> &'static str;
-    fn description(&self) -> &'static str;
-    fn params(&self) -> Vec<ParamSpec>;
-    /// One line about a configured stage, like "split by section".
-    /// `params` are resolved.
-    fn summary(&self, _params: &ParamValues, _registry: &Registry) -> String {
-        self.name().to_lowercase()
-    }
-    /// `params` are already resolved against [`Self::params`].
-    fn create(&self, params: &ParamValues, registry: &Registry) -> Result<Box<dyn Stage>>;
-}
-
-/// One line about a stage; its id if it can't be resolved.
-pub fn summary(config: &StageConfig, registry: &Registry) -> String {
-    let Some(factory) = registry.stage(&config.id) else {
-        return config.id.clone();
-    };
-    match config.params.resolve(&factory.params()) {
-        Ok(p) => factory.summary(&p, registry),
-        Err(_) => format!("{} (invalid)", config.id),
-    }
-}
-
-pub trait Stage: Send + Sync {
-    /// Whether the stage can run on this input.
-    fn check(&self, _ctx: &PipelineCtx, _input: &PipelineState) -> Availability {
-        Availability::Available
-    }
-    fn apply(&self, ctx: &mut PipelineCtx, input: PipelineState) -> Result<PipelineState>;
 }

@@ -1,0 +1,18 @@
+Pipeline (size):
+   1. open fw.elf                                                         0 → 20416        +20416  ok
+      attached ./cortexm/fw.map
+   2. keep section: .text, .rodata, .bss                              20416 → 1904         -18512  ok
+   3. remove object file (archives=flat): libgcc.a(_udivmoddi4.o)      1904 → 1120           -784  ok
+   4. remove object file: libhal.a/gpio.o, libhal.a/clock.o            1120 → 1044            -76  ok
+   5. split by object file                                             1044 → 1044             +0  ok
+
+     FILE    MEMORY      LOAD      %S  object file
+      648      1044       648  100.0%  TOTAL
+      307       567       307   54.3%  ├─ main.o
+      221       357       221   34.2%  ├─ uart.o
+       64        64        64    6.1%  ├─ startup.o
+       52        52        52    5.0%  ├─ libgcc.a
+       48        48        48    4.6%  │  ├─ _aeabi_uldivmod.o
+        4         4         4    0.4%  │  └─ _dvmd_tls.o
+        2         2         2    0.2%  ├─ [fill]
+        2         2         2    0.2%  └─ vectors.o

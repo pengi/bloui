@@ -10,6 +10,7 @@ use crate::model::{AddrSpace, Availability, Binary, Interner, Label, Overlap, Sp
 use crate::param::{ParamSpec, ParamValues};
 use crate::registry::Registry;
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 
 pub struct CompileUnitDim;
 
@@ -25,17 +26,44 @@ impl DimensionFactory for CompileUnitDim {
          compiler, with the code and variables it produced"
     }
     fn params(&self) -> Vec<ParamSpec> {
-        vec![paths_param()]
+        let mut params = grouping_params();
+        params.push(paths_param());
+        params
     }
     fn create(&self, params: &ParamValues, _registry: &Registry) -> Result<Box<dyn Dimension>> {
         Ok(Box::new(CompileUnits {
             paths: Paths::from_params(params),
+            grouping: Grouping::from_params(params),
         }))
     }
 }
 
 struct CompileUnits {
     paths: Paths,
+    /// `None`: one label per unit.
+    grouping: Option<Grouping>,
+}
+
+impl CompileUnits {
+    /// The label of the unit `name`.
+    fn show(&self, name: &str, comp_dir: Option<&str>) -> String {
+        let path = |path| {
+            let shown = self.paths.show(path, comp_dir);
+            match self.grouping {
+                Some(g) => g.group(&shown),
+                None => shown,
+            }
+        };
+        // Rust names a unit `src/lib.rs/@/crate.hash-cgu.0`. The crate stays
+        // outside the grouped path, so that two crates never share a group.
+        match name.split_once("/@/") {
+            Some((file, cgu)) => {
+                let krate = cgu.split('.').next().unwrap_or(cgu);
+                format!("{krate}: {}", path(file))
+            }
+            None => path(name),
+        }
+    }
 }
 
 impl Dimension for CompileUnits {
@@ -45,17 +73,7 @@ impl Dimension for CompileUnits {
         let labels: Vec<Label> = info
             .units
             .iter()
-            .map(|u| {
-                // Rust names a unit `src/lib.rs/@/crate.hash-cgu.0`.
-                let text = match u.name.split_once("/@/") {
-                    Some((path, cgu)) => {
-                        let krate = cgu.split('.').next().unwrap_or(cgu);
-                        format!("{krate}: {}", self.paths.show(path, u.comp_dir.as_deref()))
-                    }
-                    None => self.paths.show(&u.name, u.comp_dir.as_deref()),
-                };
-                Label::single(interner.intern(&text))
-            })
+            .map(|u| Label::single(interner.intern(&self.show(&u.name, u.comp_dir.as_deref()))))
             .collect();
         for (u, label) in info.units.iter().zip(&labels) {
             for &r in &u.ranges {
@@ -89,31 +107,53 @@ impl DimensionFactory for SourceFileDim {
          from a header is the header's), and of each variable"
     }
     fn params(&self) -> Vec<ParamSpec> {
-        vec![
-            paths_param(),
+        let mut params = grouping_params();
+        params.push(paths_param());
+        params.push(
             ParamSpec::choice(
                 "lines",
                 "Lines",
                 &[("off", "Files only"), ("on", "Split files by source line")],
-            ),
-        ]
+            )
+            .help("No source lines with drop or keep set: one group per path"),
+        );
+        params
     }
     fn create(&self, params: &ParamValues, _registry: &Registry) -> Result<Box<dyn Dimension>> {
+        let levels = match Grouping::from_params(params) {
+            Some(g) => Levels::Groups(g),
+            None => Levels::Files {
+                lines: params.text("lines") == "on",
+            },
+        };
         Ok(Box::new(SourceFiles {
             paths: Paths::from_params(params),
-            lines: params.text("lines") == "on",
+            levels,
         }))
     }
 }
 
 struct SourceFiles {
     paths: Paths,
-    lines: bool,
+    levels: Levels,
+}
+
+/// The tree levels of a source file label.
+#[derive(Clone, Copy)]
+enum Levels {
+    /// One level per part of the path, and with `lines` one for the line.
+    Files { lines: bool },
+    /// One level: the group of the path.
+    Groups(Grouping),
 }
 
 impl SourceFiles {
-    fn file_label(&self, f: &SourceFile, interner: &mut Interner) -> Vec<Sym> {
+    fn file_label(&self, f: &SourceFile, line: u32, interner: &mut Interner) -> Label {
         let text = self.paths.show(&f.path, f.comp_dir.as_deref());
+        let lines = match self.levels {
+            Levels::Groups(g) => return Label::single(interner.intern(&g.group(&text))),
+            Levels::Files { lines } => lines,
+        };
         let mut parts = Vec::new();
         if text.starts_with('/') {
             parts.push(interner.intern("/"));
@@ -123,35 +163,44 @@ impl SourceFiles {
                 .filter(|p| !p.is_empty())
                 .map(|p| interner.intern(p)),
         );
-        parts
+        if lines {
+            parts.push(interner.intern(&format!(":{line}")));
+        }
+        Label::from_path(parts)
     }
 }
 
 impl Dimension for SourceFiles {
+    /// Labels code by the line table and variables by their declaring file.
     fn label(&self, bin: &Binary, interner: &mut Interner) -> Result<Labeling> {
         let info = crate::debuginfo::get(bin)?;
         let mut l = new_labeling(bin, interner);
-        let files: Vec<Vec<Sym>> = info
-            .files
-            .iter()
-            .map(|f| self.file_label(f, interner))
-            .collect();
+        let by_line = matches!(self.levels, Levels::Files { lines: true });
         let mut labels: HashMap<(u32, u32), Label> = HashMap::new();
         let mut label = |file: u32, line: u32, interner: &mut Interner| {
-            let line = if self.lines { line } else { 0 };
+            let line = if by_line { line } else { 0 };
             labels
                 .entry((file, line))
-                .or_insert_with(|| {
-                    let mut parts = files[file as usize].clone();
-                    if self.lines {
-                        parts.push(interner.intern(&format!(":{line}")));
-                    }
-                    Label::from_path(parts)
-                })
+                .or_insert_with(|| self.file_label(&info.files[file as usize], line, interner))
                 .clone()
         };
-        for r in &info.lines {
-            l.push(AddrSpace::Vma, r.span, label(r.file, r.line, interner));
+        // A file has many more line ranges than files alternate: one entry per
+        // run of ranges keeps the labels small.
+        let mut lines = info.lines.iter().peekable();
+        while let Some(first) = lines.next() {
+            let mut span = first.span;
+            while let Some(next) = lines.next_if(|r| {
+                r.span.start == span.end
+                    && r.file == first.file
+                    && (!by_line || r.line == first.line)
+            }) {
+                span.end = next.span.end;
+            }
+            l.push(
+                AddrSpace::Vma,
+                span,
+                label(first.file, first.line, interner),
+            );
         }
         for v in &info.variables {
             if let (Some(span), Some(file)) = (variable_span(bin, v), v.file) {
@@ -330,6 +379,61 @@ fn variable_span(bin: &Binary, v: &Variable) -> Option<Span> {
     Some(Span::at(v.addr, size))
 }
 
+fn grouping_params() -> Vec<ParamSpec> {
+    vec![
+        ParamSpec::int("drop", "Drop from end", 0, 32, 0).help(
+            "Levels removed from the end of the path: 1 gives the directory, one group \
+             per directory; 0 removes none",
+        ),
+        ParamSpec::int("keep", "Keep from start", 0, 32, 0).help(
+            "Levels then kept from the start of the path, the root of an absolute path \
+             not counted: 2 gives src/module for all below it; 0 keeps all",
+        ),
+    ]
+}
+
+/// How a path is cut to the group it belongs to: levels are dropped from
+/// the end, then at most `keep` are kept from the start.
+#[derive(Clone, Copy)]
+enum Grouping {
+    Drop(NonZeroUsize),
+    Keep { drop: usize, keep: NonZeroUsize },
+}
+
+impl Grouping {
+    /// `None` if the parameters leave paths whole.
+    fn from_params(p: &ParamValues) -> Option<Self> {
+        let drop = p.int("drop") as usize;
+        match NonZeroUsize::new(p.int("keep") as usize) {
+            Some(keep) => Some(Grouping::Keep { drop, keep }),
+            None => NonZeroUsize::new(drop).map(Grouping::Drop),
+        }
+    }
+
+    /// The group of `path`. The root of an absolute path is no level; a
+    /// placeholder like `[unknown file]` is no path.
+    fn group(self, path: &str) -> String {
+        if path.starts_with('[') && path.ends_with(']') {
+            return path.to_owned();
+        }
+        let (drop, keep) = match self {
+            Grouping::Drop(drop) => (drop.get(), usize::MAX),
+            Grouping::Keep { drop, keep } => (drop, keep.get()),
+        };
+        let mut parts: Vec<&str> = path
+            .split('/')
+            .filter(|p| !p.is_empty() && *p != ".")
+            .collect();
+        parts.truncate(parts.len().saturating_sub(drop).min(keep));
+        let joined = parts.join("/");
+        match (path.starts_with('/'), joined.is_empty()) {
+            (true, _) => format!("/{joined}"),
+            (false, true) => "[top folder]".into(),
+            (false, false) => joined,
+        }
+    }
+}
+
 fn paths_param() -> ParamSpec {
     ParamSpec::choice(
         "paths",
@@ -405,6 +509,75 @@ fn normalize(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::param::ParamValue;
+
+    fn grouping(drop: i64, keep: i64) -> Option<Grouping> {
+        Grouping::from_params(
+            &ParamValues::new()
+                .with("drop", ParamValue::Int(drop))
+                .with("keep", ParamValue::Int(keep)),
+        )
+    }
+
+    fn group(path: &str, drop: i64, keep: i64) -> String {
+        grouping(drop, keep).unwrap().group(path)
+    }
+
+    #[test]
+    fn grouped_paths() {
+        assert!(grouping(0, 0).is_none());
+        // Path, then drop 1, keep 2, and both.
+        for (path, dropped, kept, both) in [
+            (
+                "src/module/a/x.c",
+                "src/module/a",
+                "src/module",
+                "src/module",
+            ),
+            ("src/module/y.c", "src/module", "src/module", "src/module"),
+            ("src/main.c", "src", "src/main.c", "src"),
+            ("main.c", "[top folder]", "main.c", "[top folder]"),
+        ] {
+            assert_eq!(group(path, 1, 0), dropped, "{path}");
+            assert_eq!(group(path, 0, 2), kept, "{path}");
+            assert_eq!(group(path, 1, 2), both, "{path}");
+        }
+        assert_eq!(group("src/module/a.c", 2, 0), "src");
+        assert_eq!(group("src/module/a.c", 9, 0), "[top folder]");
+        assert_eq!(group("src/module/a.c", 9, 2), "[top folder]");
+        assert_eq!(group(".", 1, 0), "[top folder]");
+        assert_eq!(group("[unknown file]", 1, 1), "[unknown file]");
+    }
+
+    #[test]
+    fn grouped_absolute_and_parent_paths() {
+        assert_eq!(group("/usr/include/x.h", 0, 2), "/usr/include");
+        assert_eq!(group("/usr/include/x.h", 1, 0), "/usr/include");
+        assert_eq!(group("/usr/include/x.h", 1, 1), "/usr");
+        assert_eq!(group("/a.c", 1, 0), "/");
+        assert_eq!(group("/usr/a.c", 9, 2), "/");
+        // `..` is a level like any other.
+        assert_eq!(group("../lib/a.c", 1, 0), "../lib");
+        assert_eq!(group("../../lib/a.c", 0, 2), "../..");
+    }
+
+    #[test]
+    fn grouped_rust_units() {
+        let unit = |drop, keep, name, dir| {
+            CompileUnits {
+                paths: Paths::Relative,
+                grouping: grouping(drop, keep),
+            }
+            .show(name, Some(dir))
+        };
+        let lib = "src/lib.rs/@/serde.1a2b-cgu.0";
+        assert_eq!(unit(0, 0, lib, "/reg/serde"), "serde: src/lib.rs");
+        assert_eq!(unit(1, 0, lib, "/reg/serde"), "serde: src");
+        assert_eq!(unit(0, 1, lib, "/reg/serde"), "serde: src");
+        assert_eq!(unit(2, 0, lib, "/reg/serde"), "serde: [top folder]");
+        assert_eq!(unit(1, 0, "main.rs/@/fw.1-cgu.0", "."), "fw: [top folder]");
+        assert_eq!(unit(1, 0, "hal/gpio.c", "."), "hal");
+    }
 
     #[test]
     fn paths() {

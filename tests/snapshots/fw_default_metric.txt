@@ -1,0 +1,6 @@
+     FILE    MEMORY      LOAD      %S  placement
+    18976      3108      1668  100.0%  TOTAL
+    17308         0         0   84.8%  ├─ not loaded
+     1660      1660      1660    8.1%  ├─ flash
+        0      1440         0    7.1%  ├─ RAM
+        8         8         8    0.0%  └─ flash > RAM

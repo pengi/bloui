@@ -5,12 +5,15 @@ mod category;
 mod dwarf;
 mod file;
 mod object_file;
+mod placement;
+mod regex_labels;
 mod region;
 mod rules;
 mod section;
 mod segment;
 mod symbol;
 mod symbol_path;
+mod symbol_prefix;
 mod symbol_props;
 
 use super::DimensionFactory;
@@ -20,9 +23,11 @@ pub fn all() -> Vec<Box<dyn DimensionFactory>> {
         Box::new(file::FileDim),
         Box::new(segment::SegmentDim),
         Box::new(section::SectionDim),
+        Box::new(placement::PlacementDim),
         Box::new(category::CategoryDim),
         Box::new(symbol::SymbolDim),
         Box::new(symbol_path::SymbolPathDim),
+        Box::new(symbol_prefix::SymbolPrefixDim),
         Box::new(symbol_props::SymbolKindDim),
         Box::new(symbol_props::SymbolBindingDim),
         Box::new(region::RegionDim),
@@ -32,6 +37,7 @@ pub fn all() -> Vec<Box<dyn DimensionFactory>> {
         Box::new(dwarf::SourceFileDim),
         Box::new(dwarf::FunctionDim),
         Box::new(rules::RulesDim),
+        Box::new(regex_labels::RegexDim),
     ]
 }
 

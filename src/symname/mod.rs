@@ -17,12 +17,11 @@ pub fn demangle(name: &str, keep_hash: bool) -> Cow<'_, str> {
             format!("{d:#}")
         });
     }
-    if name.starts_with("_Z") {
-        if let Ok(sym) = cpp_demangle::Symbol::new(name) {
-            if let Ok(d) = sym.demangle() {
-                return Cow::Owned(d);
-            }
-        }
+    if name.starts_with("_Z")
+        && let Ok(sym) = cpp_demangle::Symbol::new(name)
+        && let Ok(d) = sym.demangle()
+    {
+        return Cow::Owned(d);
     }
     Cow::Borrowed(name)
 }
@@ -72,17 +71,17 @@ pub fn split_path(name: &str) -> Vec<&str> {
     }
     parts.push(name[start..i].trim_end());
     // A C++ return type: `bool hw::f<int>(int)`.
-    if let Some(first) = parts.first_mut() {
-        if let Some(pos) = last_top_level_space(first) {
-            *first = &first[pos + 1..];
-        }
+    if let Some(first) = parts.first_mut()
+        && let Some(pos) = last_top_level_space(first)
+    {
+        *first = &first[pos + 1..];
     }
-    if let Some(first) = parts.first() {
-        if let Some(inner) = first.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
-            let mut path = qualified_self(inner);
-            path.extend_from_slice(&parts[1..]);
-            parts = path;
-        }
+    if let Some(first) = parts.first()
+        && let Some(inner) = first.strip_prefix('<').and_then(|s| s.strip_suffix('>'))
+    {
+        let mut path = qualified_self(inner);
+        path.extend_from_slice(&parts[1..]);
+        parts = path;
     }
     parts.retain(|p| !p.is_empty());
     parts

@@ -1,23 +1,23 @@
-Pipeline (memory):
-   1. open fw.elf                        0 → 3.04Ki      +3.04Ki  ok
+Pipeline (size):
+   1. open fw.elf                       0 → 19.9Ki      +19.9Ki  ok
       attached ./cortexm/fw.map
-   2. exclude section ~ ^\.debug    3.04Ki → 3.04Ki           +0  ok
-   3. split by segment              3.04Ki → 3.04Ki           +0  ok
-   4. split by category             3.04Ki → 3.04Ki           +0  ok
+   2. remove section ~ ^\.debug    19.9Ki → 12.7Ki      -7.19Ki  ok
+   3. split by segment             12.7Ki → 12.7Ki           +0  ok
+   4. split by category            12.7Ki → 12.7Ki           +0  ok
 
-     FILE    MEMORY      LOAD      %M  segment › category
+     FILE    MEMORY      LOAD      %S  segment › category
    11.3Ki    3.04Ki    1.63Ki  100.0%  TOTAL
-   1.62Ki    1.62Ki    1.62Ki   53.4%  ├─ LOAD #1 [R-X]
-   1.29Ki    1.29Ki    1.29Ki   42.5%  │  ├─ code
-      332       332       332   10.7%  │  ├─ rodata
-        8         8         8    0.3%  │  └─ unwind
-        0    1.00Ki         0   33.1%  ├─ LOAD #3 [RW-]
-        0    1.00Ki         0   33.1%  │  └─ bss
-        8       420         8   13.5%  ├─ LOAD #2 [RW-]
-        0       412         0   13.3%  │  ├─ bss
-        8         8         8    0.3%  │  └─ data
-   9.71Ki         0         0    0.0%  └─ [no segment]
-   6.21Ki         0         0    0.0%     ├─ [unmapped]
-   1.04Ki         0         0    0.0%     ├─ headers
-      116         0         0    0.0%     ├─ meta
-   2.36Ki         0         0    0.0%     └─ symtab
+   9.71Ki         0         0   76.2%  ├─ [no segment]
+   6.21Ki         0         0   48.7%  │  ├─ [unmapped]
+   2.36Ki         0         0   18.5%  │  ├─ symtab
+   1.04Ki         0         0    8.1%  │  ├─ headers
+      116         0         0    0.9%  │  └─ meta
+   1.62Ki    1.62Ki    1.62Ki   12.7%  ├─ LOAD #1 [R-X]
+   1.29Ki    1.29Ki    1.29Ki   10.1%  │  ├─ code
+      332       332       332    2.5%  │  ├─ rodata
+        8         8         8    0.1%  │  └─ unwind
+        0    1.00Ki         0    7.9%  ├─ LOAD #3 [RW-]
+        0    1.00Ki         0    7.9%  │  └─ bss
+        8       420         8    3.2%  └─ LOAD #2 [RW-]
+        0       412         0    3.2%     ├─ bss
+        8         8         8    0.1%     └─ data

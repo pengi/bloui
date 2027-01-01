@@ -3,8 +3,7 @@
 //! ones, and the user's in `~/.config/bloui/presets/NAME.bloui.toml`.
 
 use super::{Project, from_str, load, save as save_project};
-use crate::pipeline::{Pipeline, StageConfig, StageKind};
-use crate::registry::Registry;
+use crate::pipeline::{Pipeline, Stage};
 use crate::{Error, Result};
 use std::path::{Path, PathBuf};
 
@@ -21,43 +20,58 @@ const BUILTIN: &[(&str, &str)] = &[
     (
         "default",
         r#"
-description = "Memory regions with free space, then sections and symbols"
+description = "What is stored in flash, by compile unit and symbol"
 
 [[stage]]
-id = "split"
-dimension = "memory-region"
+by = "placement"
+only = ["flash", "flash > RAM", "image", "image > memory"]
 
 [[stage]]
-id = "free-space"
+by = "compile-unit"
+split = true
+color = true
 
 [[stage]]
-id = "split"
-dimension = "section"
+by = "symbol"
+split = true
+"#,
+    ),
+    (
+        "flash-by-source",
+        r#"
+description = "What is stored in flash, by source folder and symbol"
 
 [[stage]]
-id = "split"
-dimension = "symbol"
+by = "placement"
+only = ["flash", "flash > RAM", "image", "image > memory"]
+
+[[stage]]
+by = { id = "source-file", drop = 1, keep = 2 }
+split = true
+color = true
+
+[[stage]]
+by = "symbol"
+split = true
 "#,
     ),
     (
         "flash-by-object-file",
         r#"
-description = "What is in flash, by object file and symbol"
-
-[view]
-metric = "load"
+description = "What is stored in flash, by object file and symbol"
 
 [[stage]]
-id = "filter-space"
-keep = "load"
+by = "placement"
+only = ["flash", "flash > RAM", "image", "image > memory"]
 
 [[stage]]
-id = "split"
-dimension = "object-file"
+by = "object-file"
+split = true
+color = true
 
 [[stage]]
-id = "split"
-dimension = "symbol"
+by = "symbol"
+split = true
 "#,
     ),
     (
@@ -66,38 +80,32 @@ dimension = "symbol"
 description = "Sections and symbols"
 
 [[stage]]
-id = "split"
-dimension = "section"
+by = "section"
+split = true
+color = true
 
 [[stage]]
-id = "split"
-dimension = "symbol"
+by = "symbol"
+split = true
 "#,
     ),
     (
         "ram",
         r#"
-description = "RAM by section and symbol: regions other than flash/ROM, with .data at its runtime address"
+description = "What takes RAM at runtime, by section and symbol"
 
 [[stage]]
-id = "split"
-dimension = { id = "memory-region", by = "vma" }
+by = "placement"
+only = ["RAM", "flash > RAM", "memory", "image > memory"]
 
 [[stage]]
-id = "free-space"
+by = "section"
+split = true
+color = true
 
 [[stage]]
-id = "filter-label"
-source = "level"
-patterns = ['(?i)flash|rom']
-
-[[stage]]
-id = "split"
-dimension = "section"
-
-[[stage]]
-id = "split"
-dimension = "symbol"
+by = "symbol"
+split = true
 "#,
     ),
 ];
@@ -171,38 +179,30 @@ pub fn find(name: &str, dir: Option<&Path>) -> Option<Preset> {
     all(dir).0.into_iter().find(|p| p.name == name)
 }
 
-fn is_input(stage: &StageConfig, registry: &Registry) -> bool {
-    registry
-        .stage(&stage.id)
-        .is_some_and(|f| f.kind() == StageKind::Input)
-}
-
 /// The pipeline without its input stages.
-pub fn strip_inputs(pipeline: &Pipeline, registry: &Registry) -> Pipeline {
-    Pipeline {
-        stages: pipeline
-            .stages
-            .iter()
-            .filter(|s| !is_input(s, registry))
-            .cloned()
-            .collect(),
-    }
+pub fn strip_inputs(pipeline: &Pipeline) -> Pipeline {
+    without(pipeline, |s| matches!(s, Stage::Open(_)))
 }
 
 /// The input stages of `current`, then the preset's stages.
-pub fn apply(current: &Pipeline, preset: &Pipeline, registry: &Registry) -> Pipeline {
-    let mut stages: Vec<StageConfig> = current
-        .stages
-        .iter()
-        .filter(|s| is_input(s, registry))
-        .cloned()
-        .collect();
-    stages.extend(strip_inputs(preset, registry).stages);
-    Pipeline { stages }
+pub fn apply(current: &Pipeline, preset: &Pipeline) -> Pipeline {
+    let mut p = without(current, |s| matches!(s, Stage::Block(_)));
+    p.append(strip_inputs(preset));
+    p
+}
+
+fn without(pipeline: &Pipeline, remove: impl Fn(&Stage) -> bool) -> Pipeline {
+    let mut p = pipeline.clone();
+    for i in (0..p.stages().len()).rev() {
+        if remove(&p.stages()[i]) {
+            p.remove(i);
+        }
+    }
+    p
 }
 
 /// Save a project's pipeline, without inputs, as a preset in `dir`.
-pub fn save(dir: &Path, name: &str, project: &Project, registry: &Registry) -> Result<PathBuf> {
+pub fn save(dir: &Path, name: &str, project: &Project) -> Result<PathBuf> {
     let valid = !name.is_empty()
         && !name.starts_with('.')
         && !name.contains(['/', '\\'])
@@ -216,7 +216,7 @@ pub fn save(dir: &Path, name: &str, project: &Project, registry: &Registry) -> R
     })?;
     let path = dir.join(format!("{name}.bloui.toml"));
     let preset = Project {
-        pipeline: strip_inputs(&project.pipeline, registry),
+        pipeline: strip_inputs(&project.pipeline),
         ..project.clone()
     };
     save_project(&path, &preset)?;

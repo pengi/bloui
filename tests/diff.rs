@@ -3,21 +3,15 @@
 
 mod common;
 use bloui::engine::{AnalysisTree, Change, SortKey};
-use bloui::model::{Metric, Sizes};
-use bloui::pipeline::StageConfig;
+use bloui::model::{Metric, Role, Sizes};
+use bloui::pipeline::Stage;
 use common::*;
 
 const V1: &str = "diff/v1.elf";
 const V2: &str = "diff/v2.elf";
 
-fn base(rel: &str) -> StageConfig {
-    stage(
-        "open-file",
-        &[
-            ("path", text(&fixture(rel).to_string_lossy())),
-            ("role", text("base")),
-        ],
-    )
+fn base(rel: &str) -> Stage {
+    open_with(rel, |o| o.role = Role::Base)
 }
 
 fn diff(splits: &[&str], metric: Metric) -> AnalysisTree {

@@ -1,0 +1,5 @@
+     FILE    MEMORY      LOAD      %S  rules
+   18.5Ki    80.0Ki    1.63Ki  100.0%  TOTAL
+   1.63Ki    64.0Ki    1.63Ki   66.1%  ├─ flash
+   16.9Ki         0         0   17.4%  ├─ [no region]
+        0    16.0Ki         0   16.5%  └─ ram

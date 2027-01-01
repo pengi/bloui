@@ -1,0 +1,34 @@
+Pipeline (size):
+   1. open fw.elf                                                       0 → 20416        +20416  ok
+      attached ./cortexm/fw.map
+   2. keep placement: flash, flash > RAM, image, image > memory     20416 → 1668         -18748  ok
+   3. split by compile unit                                          1668 → 1668             +0  ok
+   4. split by symbol                                                1668 → 1668             +0  ok
+
+     FILE    MEMORY      LOAD      %S  compile unit › symbol
+     1668      1668      1668  100.0%  TOTAL
+      902       902       902   54.1%  ├─ [.text]
+      784       784       784   47.0%  │  ├─ __udivmoddi4
+       74        74        74    4.4%  │  ├─ [.text]
+       42        42        42    2.5%  │  ├─ Reset_Handler
+        2         2         2    0.1%  │  └─ [1 more]
+      311       311       311   18.6%  ├─ main.c
+      136       136       136    8.2%  │  ├─ main
+      128       128       128    7.7%  │  ├─ crc_table
+       27        27        27    1.6%  │  ├─ banner
+       20        20        20    1.2%  │  └─ [2 more]
+      221       221       221   13.2%  ├─ uart.c
+       76        76        76    4.6%  │  ├─ uart_read
+       44        44        44    2.6%  │  ├─ uart_put_hex
+       36        36        36    2.2%  │  ├─ USART1_IRQHandler
+       65        65        65    3.9%  │  └─ [3 more]
+      234       234       234   14.0%  └─ [4 more]
+
+Legend (size):
+  #9a9a9a       902  54.1%  [.text]
+  #e0b02a       311  18.6%  main.c
+  #3fa84c       221  13.2%  uart.c
+  #7da82f       162   9.7%  vectors.c
+  #8c8cd8        48   2.9%  hal/gpio.c
+  #5a7da8        16   1.0%  hal/clock.c
+  #9a9a9a         8   0.5%  [.ARM.exidx]

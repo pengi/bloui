@@ -1,7 +1,7 @@
 Pipeline (load):
    1. open fw.elf                                                                   0 → 444            +444  ok
       attached ./cxx/fw.map
-   2. keep load                                                                   444 → 444              +0  ok
+   2. keep placement: flash, flash > RAM, image, image > memory                   444 → 444              +0  ok
    3. split by rules (dimension=symbol-path, rules=3 rows, unmatched=other)       444 → 444              +0  ok
 
      FILE    MEMORY      LOAD      %L  rules

@@ -3,7 +3,8 @@ use super::ViewState;
 use crate::engine::{AnalysisTree, NodeId};
 use crate::model::Metric;
 use crate::render::{
-    self, ColorBy, CushionOptions, Image, LayoutOptions, Prim, Rect, Scene, Treemap, TreemapLayout,
+    self, ColorBy, CushionOptions, Image, LayoutOptions, Prim, Rect, Scene, Tile, Treemap,
+    TreemapLayout,
 };
 use std::sync::Arc;
 
@@ -132,16 +133,21 @@ impl TreemapView {
         out
     }
 
-    /// The node under a point, from the last scene's layout. `None` if that
+    /// The deepest tile at a point, from the last scene's layout. `None` if that
     /// layout is of another tree or zoom than `state`'s (input can arrive
     /// after a new tree is set but before it is painted), so a node id is
     /// never used with the wrong tree.
-    pub fn node_at(&self, state: &ViewState, x: f64, y: f64) -> Option<NodeId> {
+    pub fn tile_at(&self, state: &ViewState, x: f64, y: f64) -> Option<&Tile> {
         let (key, map, _) = self.cache.as_ref()?;
         if !Arc::ptr_eq(&key.tree, state.tree()) || key.root != state.zoom_root() {
             return None;
         }
-        map.tile_at(x, y).map(|t| t.node)
+        map.tile_at(x, y)
+    }
+
+    /// The node of `tile_at`.
+    pub fn node_at(&self, state: &ViewState, x: f64, y: f64) -> Option<NodeId> {
+        self.tile_at(state, x, y).map(|t| t.node)
     }
 
     /// The last layout.

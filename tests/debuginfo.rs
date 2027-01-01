@@ -3,6 +3,7 @@
 
 mod common;
 use bloui::model::{DebugInfo, Span};
+use bloui::pipeline::Attach;
 use common::*;
 use std::sync::Arc;
 
@@ -130,28 +131,11 @@ fn host_and_debug_off() {
     let d = info(HOST);
     assert_eq!(unit_names(&d), ["hello.c"]);
     check_invariants(&d);
-    let off = stage(
-        "open-file",
-        &[
-            ("path", text(&fixture(HOST).to_string_lossy())),
-            ("debug", text("off")),
-        ],
-    );
+    let off = open_with(HOST, |o| o.debug = Attach::Off);
     let (result, _) = run(vec![off]);
     let host = &result.state.binaries[0];
     assert!(host.attachments.debug.is_none());
     assert!(bloui::debuginfo::get(host).is_err());
-}
-
-fn split_with(dim: &str, params: &[(&str, &str)]) -> bloui::pipeline::StageConfig {
-    let mut map = bloui::param::ParamValues::new().with("id", text(dim));
-    for (k, v) in params {
-        map.set(k, text(v));
-    }
-    stage(
-        "split",
-        &[("dimension", bloui::param::ParamValue::Map(map))],
-    )
 }
 
 #[test]
@@ -218,17 +202,8 @@ fn rust_compile_units() {
 
 #[test]
 fn dwarf_dimensions_need_debug_info() {
-    let off = stage(
-        "open-file",
-        &[
-            ("path", text(&fixture(FW).to_string_lossy())),
-            ("debug", text("off")),
-        ],
-    );
-    let mut runner = bloui::engine::Runner::new(Arc::new(bloui::registry::Registry::builtin()));
-    let result = runner.run(&bloui::pipeline::Pipeline {
-        stages: vec![off, split("compile-unit")],
-    });
+    let off = open_with(FW, |o| o.debug = Attach::Off);
+    let result = runner().run(&[off, split("compile-unit")].into_iter().collect());
     let errors: Vec<_> = result.errors().map(|(i, e)| (i, e.to_string())).collect();
     assert_eq!(errors, [(1, "no DWARF debug info".to_owned())]);
 }
@@ -290,7 +265,7 @@ fn build_id_and_debuglink() {
 }
 
 #[test]
-fn debug_file_stage() {
+fn debug_file_by_hand() {
     use bloui::model::Metric;
     let root = fixture("debugfile/root");
     let id: String = bloui::debuginfo::build_id(&read_debugfile("buildid.elf"))
@@ -302,23 +277,31 @@ fn debug_file_stage() {
         .join(".build-id")
         .join(&id[..2])
         .join(format!("{}.debug", &id[2..]));
-    let with = |path: &str| {
+    let with = |path: std::path::PathBuf| {
         vec![
-            open("debugfile/buildid.elf"),
-            stage("debug-file", &[("path", text(path))]),
+            open_with("debugfile/buildid.elf", |o| o.debug = Attach::File(path)),
             split("compile-unit"),
         ]
     };
-    let t = tree(with(&path.to_string_lossy()), Metric::Load);
+    let t = tree(with(path), Metric::Load);
     assert!(find(&t, &["main.c"]).is_some());
-    // The wrong file fails the stage.
-    let mut runner = bloui::engine::Runner::new(Arc::new(bloui::registry::Registry::builtin()));
-    let result = runner.run(&bloui::pipeline::Pipeline {
-        stages: with(&fixture("cxx/fw.elf").to_string_lossy()),
-    });
-    let errors: Vec<_> = result.errors().map(|(i, e)| (i, e.to_string())).collect();
-    assert_eq!(errors.len(), 2, "{errors:?}");
-    assert!(errors[0].1.contains("doesn't match"), "{errors:?}");
+    // A file that doesn't fit, or is missing, is left out.
+    for (file, why) in [
+        ("cxx/fw.elf", "doesn't match"),
+        ("debugfile/missing.debug", "missing.debug"),
+    ] {
+        let mut stages = with(fixture(file));
+        stages.pop();
+        let result = runner().run(&stages.into_iter().collect());
+        assert_eq!(result.errors().next(), None);
+        let [note] = &result.reports[0].notes[..] else {
+            panic!("{:?}", result.reports[0].notes);
+        };
+        assert!(note.starts_with("warning: debug file not used: "), "{note}");
+        assert!(note.contains(why), "{note}");
+        assert!(result.state.binaries[0].attachments.debug.is_none());
+        assert!(result.files().contains(&fixture(file)));
+    }
 }
 
 #[test]

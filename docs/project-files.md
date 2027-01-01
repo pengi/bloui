@@ -1,64 +1,91 @@
 # Project files
 
 A project file (`*.bloui.toml`) stores a pipeline: an array of `[[stage]]`
-tables, each with an `id`, an optional `enabled = false`, and the stage's
-parameters. Optionally, a `description` and a `[view]` table with how to
-look at the result.
+tables. A table with `id = "open-file"` opens a file; a table without `id`
+is a block: a dimension (`by`) with an optional filter and split. See
+[the reference](reference.md) for all keys. Optionally, a `description` and
+a `[view]` table with how to look at the result.
 
 ```toml
-description = "Flash usage of the firmware, by section and symbol"
+description = "Flash usage of the firmware, by source directory and symbol"
 
 [view]
-metric = "load"          # file, memory or load
-color_by = "section"     # a level name or index, or a dimension id
+color_by_change = false  # true: color by the change from the base build
 
 [[stage]]
 id = "open-file"
 path = "build/fw.elf"
 
 [[stage]]
-id = "filter-space"
-keep = "load"
+by = "placement"
+only = ["flash", "flash > RAM"]
 
 [[stage]]
-id = "split"
-dimension = "section"
+by = { id = "compile-unit", drop = 1, keep = 2 }
+except = ["vendor/x"]
+split = true
+color = true
 
 [[stage]]
-id = "split"
-dimension = { id = "symbol", fallback = "none" }
+by = "symbol"
+not_matching = '^__'
+split = true
 
 [[stage]]
-id = "filter-label"
 enabled = false
-source = "level"
-patterns = ['^\[']
+by = "section"
+split = true
 ```
 
 - Relative paths are relative to the project file's directory.
-- A dimension parameter is either its id (`"section"`) or a table with `id`
+- A dimension (`by`) is either its id (`"section"`) or a table with `id`
   and the dimension's parameters.
+- A block has at most one of `only`, `except`, `matching` and
+  `not_matching`, and adds a tree level with `split = true`.
+- A block colors with `color = true`, with or without a split; one block at
+  most.
 - Sizes and addresses can be integers or text: `0x20000000`, `"64K"`.
-- Unknown parameters are errors, so typos don't go unnoticed.
+- Unknown keys and parameters are errors, so typos don't go unnoticed.
+
+An open file with all its data:
+
+```toml
+[[stage]]
+id = "open-file"
+path = "build/fw.elf"
+name = "app"
+map = { file = "build/app.map" }
+debug = "off"
+regions = [
+    { name = "FLASH", origin = 0x08000000, length = "64K" },
+    { name = "RAM", origin = "0x20000000", length = "16K" },
+]
+free_space = true
+```
 
 `bloui-cli --save FILE` writes the current pipeline as a project file.
 Stages given on the command line after a project file are appended to it.
-Options such as `-m` win over the project's `[view]`.
+`--color-by` wins over the project's `[view]`.
 
 ## Presets
 
-A preset is a project file without input stages (`open-file`): a way of
-looking at any input. Applying one keeps the current inputs and replaces
-all other stages; its `[view]` is applied too.
+A preset is a project file without open-file stages: a way of looking at
+any input. Applying one in the GUI keeps the open files and replaces all
+blocks; its `[view]` is applied too. `bloui-cli -p` appends the preset's
+blocks to the pipeline.
 
 Built in:
 
-| Name | Stages |
+| Name | Blocks |
 |------|--------|
-| `default` | memory regions with free space, sections, symbols (used for newly opened files) |
-| `flash-by-object-file` | only flash contents (`keep = "load"`), object files, symbols; metric load |
-| `sections` | sections, symbols |
-| `ram` | memory regions by runtime address (`.data` in RAM), free space, regions named like flash or ROM removed, sections, symbols |
+| `default` | keep what is stored in flash (by placement), split by compile unit (colors), then by symbol; used for newly opened files |
+| `flash-by-source` | keep what is stored in flash, split by source directory (`source-file` with `drop = 1, keep = 2`, colors), then by symbol |
+| `flash-by-object-file` | keep what is stored in flash, split by object file (colors), then by symbol |
+| `sections` | split by section (colors), then by symbol |
+| `ram` | keep what takes RAM at runtime (`RAM`, `flash > RAM`), split by section (colors), then by symbol |
+
+The placement filters also list the `image` and `memory` labels, so the
+presets work on host programs. `sections` shows the whole file.
 
 User presets live in `~/.config/bloui/presets/NAME.bloui.toml` (or under
 `$XDG_CONFIG_HOME`); one with a built-in's name replaces it. Save one with

@@ -1,0 +1,2 @@
+--- stderr
+bloui-cli: color by change needs a base build (--base)

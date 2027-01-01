@@ -124,6 +124,10 @@ impl Treemap {
         }
     }
 
+    fn hover(&self) -> Option<bloui::engine::NodeId> {
+        self.view().borrow().as_ref().and_then(|v| v.hover())
+    }
+
     fn node_at(&self, x: f64, y: f64) -> Option<bloui::engine::NodeId> {
         let s = self.imp().scale.get();
         let view = self.view();
@@ -141,7 +145,18 @@ impl Treemap {
             self,
             move |_, x, y| {
                 let node = this.node_at(x, y);
+                let before = this.hover();
                 this.update(Change::Hover, |v| v.set_hover(node));
+                if this.hover() != before {
+                    // GTK hides the tooltip when its area changes, and shows
+                    // it again only on further motion. Query once GTK is done
+                    // with this event, for a pointer that stops here.
+                    glib::idle_add_local_once(glib::clone!(
+                        #[weak]
+                        this,
+                        move || this.trigger_tooltip_query()
+                    ));
+                }
             }
         ));
         motion.connect_leave(glib::clone!(
@@ -150,6 +165,36 @@ impl Treemap {
             move |_| this.update(Change::Hover, |v| v.set_hover(None))
         ));
         self.add_controller(motion);
+
+        self.set_has_tooltip(true);
+        self.connect_query_tooltip(|this, x, y, keyboard, tooltip| {
+            // The keyboard mode passes no pointer position.
+            if keyboard {
+                return false;
+            }
+            let view = this.view();
+            let view = view.borrow();
+            let Some(state) = view.as_ref() else {
+                return false;
+            };
+            let s = this.imp().scale.get();
+            let map = this.imp().map.borrow();
+            let Some(tile) = map.tile_at(state, f64::from(x) * s, f64::from(y) * s) else {
+                return false;
+            };
+            let names = state.path_names(tile.node);
+            tooltip.set_text(Some(&names.join("\n")));
+            // Without an area, GTK places the tooltip by the whole widget.
+            let r = &tile.rect;
+            let (left, top) = ((r.x / s).floor(), (r.y / s).floor());
+            tooltip.set_tip_area(&gdk::Rectangle::new(
+                left as i32,
+                top as i32,
+                ((r.x + r.w) / s - left).ceil() as i32,
+                ((r.y + r.h) / s - top).ceil() as i32,
+            ));
+            !names.is_empty()
+        });
 
         let click = gtk::GestureClick::new();
         click.set_button(0);

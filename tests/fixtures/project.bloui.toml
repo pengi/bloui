@@ -5,9 +5,9 @@ id = "open-file"
 path = "cortexm/fw.elf"
 
 [[stage]]
-id = "filter-space"
-keep = "load"
+by = "placement"
+only = ["flash", "flash > RAM"]
 
 [[stage]]
-id = "split"
-dimension = "section"
+by = "section"
+split = true

@@ -1,0 +1,20 @@
+Pipeline (size):
+   1. open fw.elf                          0 → 20416        +20416  ok
+      attached ./cortexm/fw.map
+   2. keep section: .text, .rodata     20416 → 1492         -18924  ok
+   3. split by section                  1492 → 1492             +0  ok
+   4. split by object file              1492 → 1492             +0  ok
+
+     FILE    MEMORY      LOAD      %S  section › object file
+     1492      1492      1492  100.0%  TOTAL
+     1320      1320      1320   88.5%  ├─ .text
+      172       172       172   11.5%  └─ .rodata
+
+Legend (size):
+  #e07a2c       836  56.0%  libgcc.a
+  #e0b02a       307  20.6%  main.o
+  #3fa84c       221  14.8%  uart.o
+  #2baeb8        64   4.3%  startup.o
+  #3b6fe0        60   4.0%  libhal.a
+  #9a9a9a         2   0.1%  [fill]
+  #d9483b         2   0.1%  vectors.o

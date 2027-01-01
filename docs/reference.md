@@ -1,167 +1,121 @@
-# Stages and dimensions
+# Blocks and dimensions
 
-`bloui-cli --list` prints this list from the code, with every parameter's
-type and default.
+A pipeline has two types of stage: open file and block. `bloui-cli --list`
+prints the dimensions from the code, with every parameter's type and
+default.
 
-## Stages
+The keys below are those of [project files](project-files.md).
 
-### `open-file` (input)
+## Open file
 
-Loads a binary and adds all its bytes.
+Loads a binary and adds all its bytes. In a project file, `id =
+"open-file"`.
 
-| Parameter | Default | Meaning |
-|-----------|---------|---------|
-| `path` | | the file; relative paths are relative to the project file |
-| `name` | file name | name shown in the tree (`file` dimension) |
-| `reader` | `auto` | `auto` or `elf` |
-| `map` | `auto` | `auto`: attach `fw.map` or `fw.elf.map` next to `fw.elf` if there is one; `off` |
-| `role` | `current` | `current`, or `base`: a build to compare with, which only gives the deltas (see [Diffs](concepts.md#diffs)) |
-| `debug` | `auto` | `auto`: use the file's DWARF debug info (for the DWARF dimensions), or else a separate debug file (see `debug-file`); `off` |
+| Key | Default | Meaning | `bloui-cli` |
+|-----|---------|---------|-------------|
+| `path` | | the file; relative paths are relative to the project file | `-i`, `--base` |
+| `enabled` | `true` | whether the stage runs | |
+| `name` | file name | name shown in the tree (`file` dimension) | |
+| `reader` | detected | `elf` | |
+| `role` | `current` | `current`, or `base`: a build to compare with, which only gives the deltas (see [Diffs](concepts.md#diffs)) | `--base` |
+| `map` | `auto` | `auto`: attach `fw.map` or `fw.elf.map` next to `fw.elf` if there is one; `off`; `{ file = "x.map" }` | `--map` |
+| `debug` | `auto` | `auto`: use the file's DWARF debug info, or else a [debug file](#debug-files); `off`; `{ file = "x.debug" }` | |
+| `regions` | | memory regions entered by hand, a list of `{ name, origin, length, attrs }` (`attrs` may be left out); they replace the linker map's | `--region` |
+| `free_space` | `false` | add the unused part of each memory region as `[free]` bytes (in the `memory` metric); used means taken by anything at its runtime or load address | `--free` |
 
-Levels split before this stage are applied to the new file's bytes too.
-Filters before it are not.
+A linker map or debug file that is missing or doesn't match the binary is
+left out with a warning. `free_space` without memory regions gives a
+warning too. Tree levels split before a file are applied to its bytes;
+filters before it are not.
 
-### `linker-map` (attach)
+### Debug files
 
-Attaches a GNU ld map file to an input. Fails if the map doesn't match the
-binary.
+A separate debug file, as made by `objcopy --only-keep-debug`, gives an
+input its DWARF debug info. The file must match: the same build id if both
+have one, else the same address and size for every allocated section. With
+`debug = "auto"`, an input without DWARF of its own looks for one, in this
+order: by build id in `/usr/lib/debug/.build-id/xx/rest.debug`; by the name
+in `.gnu_debuglink`, next to the input, in `.debug/` there, and under
+`/usr/lib/debug/<input's directory>/`; then `fw.debug` and `fw.elf.debug`
+next to `fw.elf`. Files found that don't match are reported and skipped.
 
-| Parameter | Default | Meaning |
-|-----------|---------|---------|
-| `path` | next to the input | the map file |
-| `binary` | last input | the input's name |
+## Block
 
-### `debug-file` (attach)
+A block filters and splits by one dimension. A project file `[[stage]]`
+without `id` is a block.
 
-Takes an input's DWARF debug info from a separate file, as made by
-`objcopy --only-keep-debug`. The file must match: the same build id if
-both have one, else the same address and size for every allocated
-section. `open-file` already looks for one when the input has no DWARF of
-its own, in this order: by build id in
-`/usr/lib/debug/.build-id/xx/rest.debug`; by the name in
-`.gnu_debuglink`, next to the input, in `.debug/` there, and under
-`/usr/lib/debug/<input's directory>/`; then `fw.debug` and
-`fw.elf.debug` next to `fw.elf`. Files found that don't match are
-reported and skipped.
+| Key | Default | Meaning | `bloui-cli` |
+|-----|---------|---------|-------------|
+| `enabled` | `true` | whether the block runs | |
+| `by` | | the dimension: an id, or a table with `id` and its parameters | `-s`, `--color-by` |
+| `only` | | keep the listed labels; labels that a later build adds are left out | `--only` |
+| `except` | | remove the listed labels; labels that a later build adds are kept | `--except` |
+| `matching` | | keep the labels that a regex matches | `--include` |
+| `not_matching` | | remove the labels that a regex matches | `--exclude` |
+| `split` | `false` | add a tree level, named after the dimension, with a node per kept label | `-s` |
+| `color` | `false` | color the treemap by the dimension; one block at most | `--color-by` |
 
-| Parameter | Default | Meaning |
-|-----------|---------|---------|
-| `path` | look for it | the debug file |
-| `binary` | last input | the input's name |
+A block skips as a whole, with a reason, if its dimension is not available
+on the input.
 
-### `memory-regions` (attach)
+### Filter
 
-Sets memory regions by hand. They replace the linker map's.
+A block has at most one of `only`, `except`, `matching` and `not_matching`.
+Without any of them, or with `except = []`, it keeps everything. `only = []`
+removes everything.
 
-| Parameter | Default | Meaning |
-|-----------|---------|---------|
-| `regions` | | table of `name`, `origin`, `length`, `attrs`; on the command line, `NAME:ORIGIN:LENGTH` rows |
-| `binary` | all inputs | the input's name |
+A listed item selects the label equal to it, with path parts joined by `/`,
+and nothing below it: `src` and `src/module` are separate items. A regex
+matches anywhere in the label's text (anchor it with `^` and `$`).
 
-### `free-space` (add)
+A filter doesn't need a split: "keep only `.text`" is a block of its own,
+before a block that splits by symbol.
 
-Adds the unused part of each memory region as `[free]` bytes (in the
-`memory` metric). Used means taken by anything at its runtime or load
-address.
+### Color
 
-| Parameter | Default | Meaning |
-|-----------|---------|---------|
-| `regions` | all | region names |
-| `binary` | all inputs | the input's name |
-
-### `split` (split)
-
-Cuts the bytes at a dimension's boundaries and adds a tree level.
-
-| Parameter | Default | Meaning |
-|-----------|---------|---------|
-| `dimension` | `section` | the dimension, with its own parameters |
-| `name` | dimension name | the level's name |
-
-### `filter-label` (filter)
-
-Keeps or removes bytes by their label. The label comes from a dimension
-(which doesn't have to be a tree level: "only `.text`" while splitting by
-symbol), or from an existing tree level.
-
-| Parameter | Default | Meaning |
-|-----------|---------|---------|
-| `source` | `dimension` | `dimension` or `level` |
-| `dimension` | `section` | used with `source=dimension` |
-| `level` | last | level name or index, with `source=level` |
-| `mode` | `exclude` | `exclude` (remove matches) or `include` (keep only matches) |
-| `match` | `regex` | `regex` (matches anywhere; anchor with `^`/`$`) or `exact` |
-| `patterns` | | list of patterns; a label matching any of them matches |
-
-### `filter-space` (filter)
-
-Keeps bytes by where they are.
-
-| Parameter | Default | Meaning |
-|-----------|---------|---------|
-| `keep` | `any` | `any`, `file` (in the file), `memory` (allocated at runtime), `load` (loaded: flash image) |
-| `space` | `vma` | the space of the range: `vma`, `lma` or `file` |
-| `start`, `end` | empty | the range, e.g. `0x20000000`, `64K`; empty means unbounded |
-
-### `relabel` (transform)
-
-Renames a tree level's labels by rules (see [Rules](#rules)). Labels no
-rule matches stay as they are. Later inputs and free space get the new
-labels too: the level's dimension becomes a `rules` dimension over the old
-one.
-
-| Parameter | Default | Meaning |
-|-----------|---------|---------|
-| `level` | last | level name or index |
-| `rules` | | the rules |
-
-### `group-small` (transform)
-
-Within each parent, merges a level's small labels into one (`[other]`).
-A label is kept only if it passes every limit that is set. `[free]` is
-never grouped, and neither is a single small label (that would only hide
-its name). Path labels are grouped whole. Inputs and free space added
-after this stage are not grouped.
-
-| Parameter | Default | Meaning |
-|-----------|---------|---------|
-| `level` | last | level name or index |
-| `min-size` | `0` | group labels smaller than this (`1K`); 0 for no limit |
-| `min-percent` | `0` | group labels smaller than this share of their parent, 0–100 |
-| `top` | `0` | keep at most this many labels per parent, the biggest; 0 for no limit |
-| `metric` | `view` | sizes by `file`, `memory`, `load`, or `view`: the metric the result is shown in (`-m`, or the GUI's Metric), so the stage reruns when that changes |
-| `label` | `[other]` | the group's label |
-
-### `flatten` (transform)
-
-Drops a tree level, or cuts its path labels to a depth
-(`libhal.a` › `gpio.o` → `libhal.a`). Later inputs get cut labels too.
-
-| Parameter | Default | Meaning |
-|-----------|---------|---------|
-| `level` | last | level name or index |
-| `mode` | `drop` | `drop` the level, or `depth` |
-| `depth` | `1` | path parts to keep, with `mode=depth` |
+A coloring block with a split colors the tiles by its tree level. Without a
+split, it adds no level and colors each tile by the label with the most
+bytes in it.
 
 ## Dimensions
 
-| Id | Labels | Unattributed bytes |
-|----|--------|--------------------|
-| `file` | the input's name | |
-| `segment` | loadable segment, `LOAD #<phdr index> [RWX]`, by runtime address | `[no segment]` |
-| `section` | output section; also `[ELF header]`, `[program headers]`, `[section headers]` | `[no section]` (padding) |
-| `category` | `code`, `rodata`, `data`, `bss`, `unwind`, `debug`, `symtab`, `reloc`, `meta`, `headers` | `[unmapped]` |
-| `symbol` | symbol name, demangled (Rust, C++); the smallest symbol wins where symbols overlap | `[<section>]`, or `[no symbol]` with `fallback=none` |
-| `symbol-path` | the demangled symbol name as a path: `hw` › `uart` › `Port` › `write` | like `symbol` |
-| `symbol-kind` | `function`, `object`, `tls`, `other` | like `symbol` |
-| `symbol-binding` | `global`, `weak`, `local` | like `symbol` |
-| `memory-region` | memory region, from the linker map or a `memory-regions` stage | `[no region]` |
-| `object-file` | object file from the linker map; archive members as `libhal.a` › `gpio.o` | `[<section>]`, `[fill]` for padding |
-| `compile-unit` | DWARF compile unit: `main.c`, `hal/gpio.c`; Rust units as `crate: path`. Code by the unit's ranges, variables by the unit they are defined in | `[<section>]`, `[no debug info]` |
-| `source-file` | file from the DWARF line table (code inlined from a header is the header's), variables by where they are declared; as a path: `hal` › `gpio.c`, absolute paths under `/` | `[<section>]`, `[no debug info]` |
-| `function` | function from DWARF, demangled from its linkage name; inlined code by the function it came from (`inlines`); variables by name | `[<section>]`, `[no debug info]` |
-| `rules` | another dimension's labels, renamed by [rules](#rules) | the other dimension's, renamed too |
-| `input-section` | input section from the linker map, like `.text.uart_init` | `[<section>]`, `[fill]` for padding |
+| Id | Name | Labels | Unattributed bytes |
+|----|------|--------|--------------------|
+| `file` | file | the input's name | |
+| `segment` | segment | loadable segment, `LOAD #<phdr index> [RWX]`, by runtime address | `[no segment]` |
+| `section` | section | output section; also `[ELF header]`, `[program headers]`, `[section headers]` | `[no section]` (padding) |
+| `placement` | placement | where a byte ends up: `flash`, `flash > RAM`, `RAM`, `not loaded` | |
+| `category` | category | `code`, `rodata`, `data`, `bss`, `unwind`, `debug`, `symtab`, `reloc`, `meta`, `headers` | `[unmapped]` |
+| `symbol` | symbol | symbol name, demangled (Rust, C++); the smallest symbol wins where symbols overlap | `[<section>]`, or `[no symbol]` with `fallback=none` |
+| `symbol-path` | symbol path | the demangled symbol name as a path: `hw` › `uart` › `Port` › `write` | like `symbol` |
+| `symbol-prefix` | name prefix | the first parts of the symbol name: `uart` for `uart_init` | like `symbol` |
+| `symbol-kind` | symbol kind | `function`, `object`, `tls`, `other` | like `symbol` |
+| `symbol-binding` | symbol binding | `global`, `weak`, `local` | like `symbol` |
+| `memory-region` | memory region | memory region, from the linker map or the open file's `regions` | `[no region]` |
+| `object-file` | object file | object file from the linker map; archive members as `libhal.a` › `gpio.o` | `[<section>]`, `[fill]` for padding |
+| `input-section` | input section | input section from the linker map, like `.text.uart_init` | `[<section>]`, `[fill]` for padding |
+| `compile-unit` | compile unit | DWARF compile unit: `main.c`, `hal/gpio.c`; Rust units as `crate: path`. Code by the unit's ranges, variables by the unit they are defined in | `[<section>]`, `[no debug info]` |
+| `source-file` | source file | file from the DWARF line table (code inlined from a header is the header's), variables by where they are declared; as a path: `hal` › `gpio.c`, absolute paths under `/` | `[<section>]`, `[no debug info]` |
+| `function` | function | function from DWARF, demangled from its linkage name; inlined code by the function it came from (`inlines`); variables by name | `[<section>]`, `[no debug info]` |
+| `rules` | rules | another dimension's labels, renamed by [rules](#rules) | the other dimension's, renamed too |
+| `regex` | regex | another dimension's labels, grouped by what a regex finds in them | `[other]` for labels not matched |
+
+The name is what tree levels and stage summaries show. A summary adds the
+parameters that differ from their defaults: `split by source file
+(drop=1)`.
+
+The `placement` labels come from the program headers, so no linker map is
+needed:
+
+| Label | Condition | Typical sections |
+|-------|-----------|------------------|
+| `flash` | content, load address = runtime address | `.text`, `.rodata` |
+| `flash > RAM` | content, load address differs | `.data` |
+| `RAM` | allocated, no content | `.bss`, heap, stack |
+| `not loaded` | not allocated | `.debug_*`, `.symtab` |
+
+A program with an interpreter or a dynamic section (a host program) gets
+`image`, `image > memory`, `memory` and `not loaded` instead.
 
 Parameters:
 
@@ -180,12 +134,24 @@ Parameters:
   `leaf` = `keep` or `drop` (group by namespace and type only; names
   without one are `[no namespace]`); and `demangle`, `hash`, `fallback`
   as for `symbol`.
+- `symbol-prefix`: `separators` = the characters that separate two parts of
+  a name (default `_`; `::` always does; separators inside brackets don't);
+  `depth` = the number of leading parts kept, 1 to 64 (default 1); and
+  `demangle`, `hash`, `fallback` as for `symbol`. A name with no more parts
+  than `depth` is its own group. Leading separators belong to the first
+  part, so `__aeabi_uidiv` gives `__aeabi`.
 - `symbol-kind`, `symbol-binding`: `fallback` as for `symbol`.
 - `compile-unit`, `source-file`: `paths` = `relative` (relative to the
   compile directory if inside it, else absolute), `name` (file name only)
-  or `full`. `source-file`: `lines` = `off` or `on` (a last level
-  `:<line>` per source line; still bytes, so it shows which lines cost
-  the most).
+  or `full`. `drop` = the number of levels removed from the end of the
+  path, 0 to 32; `keep` = the number of levels then kept from the start, 0
+  to 32, where 0 keeps all (the root of an absolute path is not counted, so
+  `keep=2` keeps `/usr/include`). With either set, each group is one label,
+  and files directly in the compile directory are `[top folder]` after
+  `drop=1`; see [grouping by directory](concepts.md#grouping-by-directory).
+  `source-file`: `lines` = `off` or `on` (a last level `:<line>` per source
+  line; still bytes, so it shows which lines cost the most); no source
+  lines with `drop` or `keep` set.
 - `function`: `inlines` = `inner` (inlined code by the inlined function:
   whose source the bytes are), `outer` (by the function it is inlined
   into; like `symbol`, but static functions without a symbol count too)
@@ -193,18 +159,22 @@ Parameters:
   `[self]`); `demangle`, `hash` as for `symbol`.
 - `rules`: `dimension` = the dimension whose labels are renamed (default
   `symbol`), with its own parameters; `rules`; `unmatched` = `keep` (the
-  label as it is) or `other` (`[other]`). Available where that dimension
-  is.
+  label as it is) or `other` (`[other]`).
+- `regex`: `dimension` as for `rules`; `pattern` = a regex, matched
+  anywhere. The label is the capture groups that match, joined by `/`, or
+  the whole match without any groups. An empty pattern keeps all labels.
+  `unmatched` = `other` (`[other]`) or `keep`. Labels in brackets, like
+  `[.text]`, are always kept.
 - `memory-region`: `by` = `auto` (load address for bytes with content, so
   `.data` is in flash; runtime address otherwise), `vma` or `lma`.
 - `object-file`: `archives` = `nest` (`libhal.a` › `gpio.o`), `flat`
   (`libhal.a(gpio.o)`) or `archive` (`libhal.a` only); `paths` = `short`
   (file names) or `full` (as in the map).
 
-`memory-region`, `object-file` and `input-section` are unavailable (the
-stage is skipped) for inputs without a linker map or memory regions;
-`compile-unit`, `source-file` and `function` for inputs without DWARF
-debug info.
+`rules` and `regex` are available where their source dimension is.
+`object-file` and `input-section` need a linker map; `memory-region` needs
+a linker map or memory regions; `compile-unit`, `source-file` and
+`function` need DWARF debug info.
 
 DWARF entries outside the binary's allocated sections are ignored: with
 `--gc-sections`, the debug info of dropped functions stays, at address 0.
@@ -221,7 +191,7 @@ notes, `.comment`, `.ARM.attributes` and other non-allocated sections.
 
 ## Rules
 
-`relabel` and the `rules` dimension take an ordered list of rules: a regex
+The `rules` dimension takes an ordered list of rules: a regex
 `pattern` and a `label`. The first rule whose pattern matches a label (path
 labels as their parts joined by `/`, like `libhal.a/gpio.o`) gives the new
 label, which replaces the whole old one:
@@ -236,11 +206,18 @@ rows or a table:
 
 ```toml
 [[stage]]
-id = "relabel"
-rules = ['^libhal\.a/(.*)=>hal/$1']
+by = { id = "rules", dimension = "object-file", rules = ['^libhal\.a/(.*)=>hal/$1'] }
+split = true
 
 # or
-[[stage.rules]]
+[[stage]]
+split = true
+
+[stage.by]
+id = "rules"
+dimension = "object-file"
+
+[[stage.by.rules]]
 pattern = '^libhal\.a/(.*)'
 label = "hal/$1"
 ```

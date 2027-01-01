@@ -1,8 +1,8 @@
 [package]
 name = "bloui"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "GPL-2.0-only"
 description = "Size analyzer for ELF files, with a tree list and a treemap"
 repository = "https://github.com/pengi/bloui"
